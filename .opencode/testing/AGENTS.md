@@ -25,17 +25,16 @@ tooling, never curl/wget-piped.
 - Every scenario runs the full script to completion (or its natural error exit) inside a real target container —
   including argument-parsing scenarios that fail before touching any service, kept on the same image for
   consistency rather than a separate lightweight path.
-- Scenario logs are written to `/tmp/results/<ts>/` **inside the driver container** and die with it. Nothing
+- Scenario logs are written to a per-run temporary directory **inside the driver container** and die with it. Nothing
   is mounted writable from the host: the user does not read these logs and asked that they stop accumulating
   in the repo. Don't reintroduce a `results/` mount or a host-side `results/` directory — the summary table
   and, on failure, the tail of each failing scenario's log (`dump_failed_logs` in `run.sh`) go to stderr,
   which is the only report there is. **Keep the `.opencode/testing/*/results/` line in `.gitignore`**: the
   generic `*.log` rule does not cover `summary.md`, and dropping the explicit rule once already let 42 of
   them into a commit.
-- Cleanup: each scenario's container+image are removed right after that scenario (`cleanup_scenario`); the
-  shared base layers, apt-cache volume, and driver image are removed at the end via `trap full_teardown EXIT`
-  (fires on normal completion, error, or Ctrl-C) so nothing accumulates on the host. Never points at a real SSH
-  host — Docker-only, by design.
+- Cleanup: each scenario's container and image are removed after that scenario. `own-script` only removes
+  run-owned containers, image tags, and the apt-cache volume. Shared base images and the daemon's build
+  cache remain available. The launcher removes the driver image. Scenario targets are Docker-only.
 - Host-OS-agnostic by construction: the user works on this repo from both Windows and native Ubuntu, so the
   only thing that ever touches the host shell directly is the one `docker run` in `run-suite.sh` that
   launches the driver container (plain POSIX, `MSYS_NO_PATHCONV=1` is a harmless no-op outside Git Bash) —

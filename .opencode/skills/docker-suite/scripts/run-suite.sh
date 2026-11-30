@@ -60,6 +60,9 @@ main() {
   [[ -f "${images_dir}/driver.Dockerfile" ]] || err "${images_dir}/driver.Dockerfile not found"
 
   DRIVER_TAG="${suite}-test-driver"
+  if [[ "${suite}" == "own-script" ]]; then
+    DRIVER_TAG+=":run-${BASHPID}-${RANDOM}-${RANDOM}"
+  fi
   trap remove_driver_image EXIT
 
   info "building ${DRIVER_TAG}"
