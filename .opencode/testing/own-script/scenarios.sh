@@ -33,8 +33,11 @@ verify_inline_private_key() { assert_shell "log contains PRIVATE key rejection (
 # just the slice that scenario is about.
 verify_common_hardening() {
   local name="$1" log="$2" user="$3" port="$4" auth_mode="$5" rc=0
-  local cfg
-  cfg="$(sshd_effective "${name}")"
+  local cfg ports allowed_users
+  cfg="$(sshd_effective "${name}")" || {
+    err_ "Could not read effective sshd configuration"
+    return 1
+  }
 
   # --- Step 2: security packages ---
   assert_shell "security packages installed (sudo/ufw/fail2ban/unattended-upgrades)" \
@@ -67,8 +70,16 @@ verify_common_hardening() {
   # only the rollback path reads it, so it must not survive a clean run.
   assert_shell "no sshd_config rollback backup left behind after success" \
     "! docker exec ${name} bash -c 'ls /etc/ssh/sshd_config.bak_* >/dev/null 2>&1'" || rc=1
-  assert_match "effective port ${port}" "${cfg}" "^port ${port}$" || rc=1
-  assert_match "effective AllowUsers ${user}" "${cfg}" "^allowusers ${user}$" || rc=1
+  ports="$(grep '^port ' <<< "${cfg}")" || ports=""
+  if [[ "${ports}" != "port ${port}" ]]; then
+    err_ "  FAIL only effective port is ${port}"
+    rc=1
+  fi
+  allowed_users="$(grep '^allowusers ' <<< "${cfg}")" || allowed_users=""
+  if [[ "${allowed_users}" != "allowusers ${user}" ]]; then
+    err_ "  FAIL only effective AllowUsers entry is ${user}"
+    rc=1
+  fi
   assert_match "PermitRootLogin no" "${cfg}" '^permitrootlogin no$' || rc=1
   assert_match "AddressFamily any" "${cfg}" '^addressfamily any$' || rc=1
   assert_match "PermitEmptyPasswords no" "${cfg}" '^permitemptypasswords no$' || rc=1
@@ -120,12 +131,16 @@ verify_common_hardening() {
       assert_match "PasswordAuthentication no" "${cfg}" '^passwordauthentication no$' || rc=1
       assert_shell "drop-in disables ssh-rsa algorithms" \
         "docker exec ${name} grep -qF 'PubkeyAcceptedAlgorithms -ssh-rsa' /etc/ssh/sshd_config.d/00-hardening.conf" || rc=1
-      assert_shell "effective PubkeyAcceptedAlgorithms has no ssh-rsa" \
-        "! docker exec ${name} sshd -T | tr '[:upper:]' '[:lower:]' | grep '^pubkeyacceptedalgorithms ' | grep -q 'ssh-rsa'" || rc=1
+      assert_match "effective PubkeyAcceptedAlgorithms is present" "${cfg}" '^pubkeyacceptedalgorithms [^[:space:]]+$' || rc=1
+      if grep -qE '^pubkeyacceptedalgorithms (.*,)?ssh-rsa(,|$)' <<< "${cfg}"; then
+        err_ "  FAIL effective PubkeyAcceptedAlgorithms still permits ssh-rsa"
+        rc=1
+      fi
       assert_shell "authorized_keys non-empty for ${user}" \
         "docker exec ${name} test -s /home/${user}/.ssh/authorized_keys" || rc=1
-      assert_shell "authorized_keys holds an ed25519 key" \
-        "docker exec ${name} grep -q '^ssh-ed25519 ' /home/${user}/.ssh/authorized_keys" || rc=1
+      # shellcheck disable=SC2154 # assigned by lib.sh:generate_fixture_keys
+      assert_shell "authorized_keys contains exactly the supplied public key" \
+        "[[ \$(docker exec ${name} cat /home/${user}/.ssh/authorized_keys) == '${FIXTURE_ED25519_PUB}' ]]" || rc=1
       assert_shell ".ssh mode 700" \
         "docker exec ${name} bash -c '[[ \$(stat -c %a /home/${user}/.ssh) == 700 ]]'" || rc=1
       assert_shell "authorized_keys mode 600" \
@@ -138,7 +153,7 @@ verify_common_hardening() {
       assert_match "PubkeyAuthentication no" "${cfg}" '^pubkeyauthentication no$' || rc=1
       assert_match "PasswordAuthentication yes" "${cfg}" '^passwordauthentication yes$' || rc=1
       assert_shell "password actually set for ${user}" \
-        "docker exec ${name} bash -c 'getent shadow ${user} | cut -d: -f2 | grep -vqE \"^[!*]\"'" || rc=1
+        "docker exec ${name} bash -c 'getent shadow ${user} | cut -d: -f2 | grep -qE \"^[^!*[:space:]]+\\$\"'" || rc=1
       ;;
     *)
       err_ "verify_ssh_stack: unknown auth_mode '${auth_mode}'"
@@ -157,7 +172,7 @@ verify_common_hardening() {
   assert_shell "UFW IPv6 filtering enabled" \
     "docker exec ${name} grep -q '^IPV6=yes$' /etc/default/ufw" || rc=1
   assert_shell "exactly one IPv6 LIMIT rule for ${port}/tcp" \
-    "[[ \$(docker exec ${name} ufw status numbered | grep -cE '${port}/tcp[[:space:]]+\\(v6\\)[[:space:]]+LIMIT') == 1 ]]" || rc=1
+    "[[ \$(docker exec ${name} ufw status numbered | grep -cE '^\\[[[:space:]]*[0-9]+\\][[:space:]]+${port}/tcp[[:space:]]+\\(v6\\)[[:space:]]+LIMIT') == 1 ]]" || rc=1
   assert_shell "native IPv6 has higher glibc precedence than IPv4" \
     "docker exec ${name} awk '\$1 == \"precedence\" && \$2 == \"::/0\" { v6 = \$3 } \$1 == \"precedence\" && \$2 == \"::ffff:0:0/96\" { v4 = \$3 } END { exit !(v6 > v4 && v4 > 0) }' /etc/gai.conf" || rc=1
   assert_shell "no address policy rollback backup left behind" \
@@ -165,7 +180,7 @@ verify_common_hardening() {
   # Exactly one: the v6 twin renders as "<port>/tcp (v6)  LIMIT" and must not match,
   # so a second match here means a duplicated rule, not the IPv6 counterpart.
   assert_shell "exactly one LIMIT rule for ${port}/tcp" \
-    "[[ \$(docker exec ${name} ufw status numbered | grep -cE '${port}/tcp[[:space:]]+LIMIT') == 1 ]]" || rc=1
+    "[[ \$(docker exec ${name} ufw status numbered | grep -cE '^\\[[[:space:]]*[0-9]+\\][[:space:]]+${port}/tcp[[:space:]]+LIMIT') == 1 ]]" || rc=1
   # The rollback-only UFW backup must not pile up in /root, one dir per run.
   assert_shell "no UFW rollback backup left behind after success" \
     "[[ \$(docker exec ${name} bash -c 'ls -d /root/.ufw-backup_* 2>/dev/null | wc -l') == 0 ]]" || rc=1
@@ -217,7 +232,8 @@ verify_common_hardening() {
   # --- Sudo user and end state ---
   assert_shell "${user} exists" "docker exec ${name} id ${user}" || rc=1
   assert_shell "${user} in sudo group" "docker exec ${name} id -nG ${user} | grep -qw sudo" || rc=1
-  assert_shell "provider default user 'user' absent" "! docker exec ${name} id user" || rc=1
+  assert_shell "provider default user 'user' absent" \
+    "docker exec ${name} bash -c 'getent passwd user; [[ \$? == 2 ]]'" || rc=1
   assert_shell "final summary printed" "grep -q 'SERVER HARDENING COMPLETE' '${log}'" || rc=1
   assert_shell "reconnect command shown (ssh -p ${port} ${user}@)" \
     "grep -q 'ssh -p ${port} ${user}@' '${log}'" || rc=1
@@ -241,7 +257,7 @@ verify_key_password_autogen() {
   verify_common_hardening "${name}" "${log}" tester7 2255 key || rc=1
   assert_shell "sudoers.d/tester7 has no NOPASSWD file" "! docker exec ${name} test -f /etc/sudoers.d/tester7" || rc=1
   assert_shell "password actually set for tester7 (auto-generated)" \
-    "docker exec ${name} bash -c 'getent shadow tester7 | cut -d: -f2 | grep -vqE \"^[!*]\"'" || rc=1
+    "docker exec ${name} bash -c 'getent shadow tester7 | cut -d: -f2 | grep -qE \"^[^!*[:space:]]+\\$\"'" || rc=1
   assert_shell "generated password shown in final summary" "grep -q 'Password:' '${log}'" || rc=1
   assert_shell "generated password mirrored to /root/.tester7-credentials" \
     "docker exec ${name} test -f /root/.tester7-credentials" || rc=1
@@ -262,7 +278,7 @@ verify_key_password_manual() {
   verify_common_hardening "${name}" "${log}" tester8 2244 key || rc=1
   assert_shell "sudoers.d/tester8 has no NOPASSWD file" "! docker exec ${name} test -f /etc/sudoers.d/tester8" || rc=1
   assert_shell "password actually set for tester8 (manual entry)" \
-    "docker exec ${name} bash -c 'getent shadow tester8 | cut -d: -f2 | grep -vqE \"^[!*]\"'" || rc=1
+    "docker exec ${name} bash -c 'getent shadow tester8 | cut -d: -f2 | grep -qE \"^[^!*[:space:]]+\\$\"'" || rc=1
   return "${rc}"
 }
 
@@ -316,7 +332,7 @@ verify_username_retry() {
   assert_shell "invalid username was re-prompted, not accepted" \
     "grep -q 'Invalid username' '${log}'" || rc=1
   assert_shell "the rejected input never became an account" \
-    "! docker exec ${name} id 9badname" || rc=1
+    "docker exec ${name} bash -c 'getent passwd 9badname; [[ \$? == 2 ]]'" || rc=1
   return "${rc}"
 }
 
@@ -328,8 +344,6 @@ verify_password_mismatch_retry() {
     "grep -q 'Passwords did not match' '${log}'" || rc=1
   assert_shell "the retry succeeded on attempt 2, not later" \
     "grep -q 'Try again (2/' '${log}'" || rc=1
-  assert_shell "password actually set for tester22 after the retry" \
-    "docker exec ${name} bash -c 'getent shadow tester22 | cut -d: -f2 | grep -vqE \"^[!*]\"'" || rc=1
   return "${rc}"
 }
 
@@ -340,7 +354,7 @@ verify_system_account_declined() {
   assert_shell "declining aborts with the reason named" \
     "grep -q 'refusing to grant access to system account' '${log}'" || rc=1
   assert_shell "svcacct did not get sudo" \
-    "! docker exec ${name} id -nG svcacct | grep -qw sudo" || rc=1
+    "docker exec ${name} bash -c 'groups=\$(id -nG svcacct) && ! grep -qw sudo <<< \"\$groups\"'" || rc=1
   assert_shell "no sudoers drop-in for svcacct" \
     "! docker exec ${name} test -e /etc/sudoers.d/svcacct" || rc=1
   assert_shell "no authorized_keys planted for svcacct" \
@@ -373,7 +387,7 @@ verify_foreign_ufw_rules_kept() {
   assert_shell "answering no keeps 80/tcp" "docker exec ${name} ufw status | grep -qE '^80/tcp'" || rc=1
   assert_shell "answering no keeps 443/tcp" "docker exec ${name} ufw status | grep -qE '^443/tcp'" || rc=1
   assert_shell "stale LIMIT rule on the old SSH port still pruned" \
-    "! docker exec ${name} ufw status | grep -qE '^2255/tcp'" || rc=1
+    "docker exec ${name} bash -c 'rules=\$(ufw status) && ! grep -qE \"^2255/tcp\" <<< \"\$rules\"'" || rc=1
   return "${rc}"
 }
 
@@ -408,6 +422,8 @@ verify_rollback_on_failure() {
   local name="$1" log="$2" rc=0
 
   assert_shell "rollback actually ran" "grep -q 'Rolling back critical changes' '${log}'" || rc=1
+  assert_shell "failure happened after UFW and during Fail2Ban setup" \
+    "grep -q 'UFW enabled (logging on)' '${log}' && grep -q 'Configuring Fail2Ban' '${log}' && ! grep -q 'Fail2Ban configured' '${log}'" || rc=1
   assert_shell "address policy restored exactly" \
     "docker exec ${name} cmp /root/gai-before.conf /etc/gai.conf" || rc=1
   assert_shell "UFW IPv6 setting restored exactly" \
@@ -433,9 +449,9 @@ verify_rollback_on_failure() {
     "grep -q \"Left in place: user 'tester19'\" '${log}'" || rc=1
   # The strongest assertion available: the firewall is byte-for-byte what it was.
   assert_shell "UFW rules and default policies restored exactly" \
-    "docker exec ${name} bash -c 'ufw status verbose > /tmp/ufw-after.txt; diff -q /root/ufw-before.txt /tmp/ufw-after.txt'" || rc=1
+    "docker exec ${name} bash -c 'ufw status verbose > /tmp/ufw-after.txt && diff -q /root/ufw-before.txt /tmp/ufw-after.txt'" || rc=1
   assert_shell "no LIMIT rule for the port that was being configured" \
-    "! docker exec ${name} ufw status | grep -qE '^2244/tcp'" || rc=1
+    "docker exec ${name} bash -c 'rules=\$(ufw status) && ! grep -qE \"^2244/tcp\" <<< \"\$rules\"'" || rc=1
   assert_shell "UFW rollback backup cleaned up" \
     "[[ \$(docker exec ${name} bash -c 'ls -d /root/.ufw-backup_* 2>/dev/null | wc -l') == 0 ]]" || rc=1
   return "${rc}"
@@ -453,13 +469,15 @@ verify_rollback_ufw_midstep() {
   assert_shell "rollback still covered UFW" \
     "grep -qE 'Restored previous UFW rules|UFW disabled and rules restored' '${log}'" || rc=1
   assert_shell "default policies and rules restored exactly" \
-    "docker exec ${name} bash -c 'ufw status verbose > /tmp/ufw-after.txt; diff -q /root/ufw-before.txt /tmp/ufw-after.txt'" || rc=1
+    "docker exec ${name} bash -c 'ufw status verbose > /tmp/ufw-after.txt && diff -q /root/ufw-before.txt /tmp/ufw-after.txt'" || rc=1
+  assert_shell "the UFW failure was injected at the intended command" \
+    "grep -q 'injected ufw enable failure' '${log}' && docker exec ${name} test -f /run/ufw-enable-failed" || rc=1
   assert_shell "permissive incoming default was put back, not left denying" \
     "docker exec ${name} ufw status verbose | grep -qE '^Default: allow \\(incoming\\)'" || rc=1
   assert_shell "operator rule for 80/tcp survived the failed run" \
     "docker exec ${name} ufw status | grep -qE '^80/tcp'" || rc=1
   assert_shell "no LIMIT rule for the port that was being configured" \
-    "! docker exec ${name} ufw status | grep -qE '^2244/tcp'" || rc=1
+    "docker exec ${name} bash -c 'rules=\$(ufw status) && ! grep -qE \"^2244/tcp\" <<< \"\$rules\"'" || rc=1
   assert_shell "UFW rollback backup cleaned up" \
     "[[ \$(docker exec ${name} bash -c 'ls -d /root/.ufw-backup_* 2>/dev/null | wc -l') == 0 ]]" || rc=1
   return "${rc}"
@@ -468,12 +486,15 @@ verify_rollback_ufw_midstep() {
 # --- Presetup functions: container state before the interactive run ---
 
 presetup_password_file() {
-  docker exec "$1" bash -c '
-    printf "Str0ngP@ssphrase!23\n" > /root/.testpass && chmod 600 /root/.testpass
+  docker exec "$1" bash -e -c '
+    printf "Str0ngP@ssphrase!23\n" > /root/.testpass
+    chmod 600 /root/.testpass
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq && apt-get install -y -qq ufw
+    apt-get update -qq
+    apt-get install -y -qq ufw
     sed -i "s/^IPV6=.*/IPV6=no/" /etc/default/ufw
-    ufw limit 2244/tcp && ufw --force enable
+    ufw limit 2244/tcp
+    ufw --force enable
     printf "precedence ::ffff:0:0/96 100\n" > /etc/gai.conf'
 }
 presetup_provider_user() { docker exec "$1" useradd -m -s /bin/bash user; }
@@ -483,52 +504,56 @@ presetup_system_account() { docker exec "$1" useradd -r -m -d /home/svcacct -s /
 # disappeared on a real VPS. Installed before openssh-server exists; systemd picks the
 # drop-in up when step 2 brings the unit in.
 presetup_drop_privsep_dir() {
-  docker exec "$1" bash -c '
+  docker exec "$1" bash -e -c '
     mkdir -p /etc/systemd/system/ssh.socket.d
     printf "[Socket]\nExecStopPost=/bin/rm -rf /run/sshd\n" > /etc/systemd/system/ssh.socket.d/drop-privsep.conf
     rm -rf /run/sshd
-    systemctl daemon-reload' > /dev/null
+    systemctl daemon-reload'
 }
 
 # A firewall that already carries operator rules (80/443) plus a LIMIT rule this
 # script itself left on a different port during an earlier run. ufw has to be
 # installed here: the target image ships without it, the script adds it in step 2.
 presetup_foreign_ufw_rules() {
-  docker exec "$1" bash -c '
+  docker exec "$1" bash -e -c '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq && apt-get install -y -qq ufw \
-      && ufw --force enable && ufw allow 80/tcp && ufw allow 443/tcp && ufw limit 2255/tcp' > /dev/null
+      && ufw --force enable && ufw allow 80/tcp && ufw allow 443/tcp && ufw limit 2255/tcp'
 }
 
 # Arms a deterministic failure in step 6 and records the firewall the rollback has to
 # put back. The drop-in is written before fail2ban exists; systemd picks it up when the
 # script installs the unit, so `systemctl restart fail2ban` fails and set -e fires the trap.
 presetup_fail_at_fail2ban() {
-  docker exec "$1" bash -c '
+  docker exec "$1" bash -e -c '
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq && apt-get install -y -qq ufw
+    apt-get update -qq
+    apt-get install -y -qq ufw
     sed -i "s/^IPV6=.*/IPV6=no/" /etc/default/ufw
-    ufw --force enable && ufw allow 80/tcp
+    ufw --force enable
+    ufw allow 80/tcp
     ufw status verbose > /root/ufw-before.txt
     cp -p /etc/default/ufw /root/ufw-default-before
     printf "# operator policy\nprecedence ::ffff:0:0/96 100\n" > /etc/gai.conf
     cp -p /etc/gai.conf /root/gai-before.conf
     mkdir -p /etc/systemd/system/fail2ban.service.d
     printf "[Service]\nExecStartPre=/bin/false\n" > /etc/systemd/system/fail2ban.service.d/force-failure.conf
-    systemctl daemon-reload' > /dev/null
+    systemctl daemon-reload'
 }
 
 # Makes the FIRST `ufw ... enable` fail and every later call succeed, so the script dies
 # mid-step-5 while the rollback's own re-enable still works. ufw is installed here so that
 # step 2's apt-get leaves this wrapper in place instead of unpacking over it.
 presetup_fail_at_ufw_enable() {
-  docker exec "$1" bash -c '
+  docker exec "$1" bash -e -c '
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq && apt-get install -y -qq ufw
+    apt-get update -qq
+    apt-get install -y -qq ufw
     # A permissive default is what makes the old bug an outage: the script flips it to
     # deny, and without the rollback nothing ever flips it back.
     ufw default allow incoming
-    ufw --force enable && ufw allow 80/tcp
+    ufw --force enable
+    ufw allow 80/tcp
     ufw status verbose > /root/ufw-before.txt
     mv /usr/sbin/ufw /usr/sbin/ufw.real
     cat > /usr/sbin/ufw << "WRAP"
@@ -542,7 +567,7 @@ for a in "$@"; do
 done
 exec /usr/sbin/ufw.real "$@"
 WRAP
-    chmod 755 /usr/sbin/ufw' > /dev/null
+    chmod 755 /usr/sbin/ufw'
 }
 
 # --- Orchestration ---
@@ -556,23 +581,23 @@ run_all_scenarios() {
 
   args=(--help)
   prompts=()
-  run_heavy_scenario 01_HELP ubuntu:latest 0 verify_help - args prompts || true
+  run_heavy_scenario 01_HELP ubuntu:latest 0 verify_help - args prompts
 
   args=(99999)
   prompts=()
-  run_heavy_scenario 02_BAD_PORT ubuntu:latest 1 verify_bad_port - args prompts || true
+  run_heavy_scenario 02_BAD_PORT ubuntu:latest 1 verify_bad_port - args prompts
 
   args=(--bogus)
   prompts=()
-  run_heavy_scenario 03_UNKNOWN_FLAG ubuntu:latest 1 verify_unknown_flag - args prompts || true
+  run_heavy_scenario 03_UNKNOWN_FLAG ubuntu:latest 1 verify_unknown_flag - args prompts
 
   args=(--user root)
   prompts=()
-  run_heavy_scenario 04_USER_ROOT_REJECTED ubuntu:latest 1 verify_user_root_rejected - args prompts || true
+  run_heavy_scenario 04_USER_ROOT_REJECTED ubuntu:latest 1 verify_user_root_rejected - args prompts
 
   args=(--password-file /nonexistent/path)
   prompts=()
-  run_heavy_scenario 05_PASSWORD_FILE_MISSING ubuntu:latest 1 verify_password_file_missing - args prompts || true
+  run_heavy_scenario 05_PASSWORD_FILE_MISSING ubuntu:latest 1 verify_password_file_missing - args prompts
 
   sep
   info "End-to-end scenarios (full dialog, real systemctl/ufw/fail2ban)"
@@ -585,7 +610,7 @@ run_all_scenarios() {
     "Enable passwordless sudo${TAB}y"
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
   )
-  run_heavy_scenario 06_KEY_NOPASSWD ubuntu:latest 0 verify_key_nopasswd - args prompts || true
+  run_heavy_scenario 06_KEY_NOPASSWD ubuntu:latest 0 verify_key_nopasswd - args prompts
 
   args=(2255 --user tester7)
   prompts=(
@@ -594,7 +619,7 @@ run_all_scenarios() {
     "Generate secure password automatically${TAB}__NL__"
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
   )
-  run_heavy_scenario 07_KEY_PASSWORD_AUTOGEN ubuntu:latest 0 verify_key_password_autogen - args prompts || true
+  run_heavy_scenario 07_KEY_PASSWORD_AUTOGEN ubuntu:latest 0 verify_key_password_autogen - args prompts
 
   args=(--user tester8)
   prompts=(
@@ -605,11 +630,11 @@ run_all_scenarios() {
     "Confirm password${TAB}${MANUAL_TEST_PASSWORD}"
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
   )
-  run_heavy_scenario 08_KEY_PASSWORD_MANUAL ubuntu:latest 0 verify_key_password_manual - args prompts || true
+  run_heavy_scenario 08_KEY_PASSWORD_MANUAL ubuntu:latest 0 verify_key_password_manual - args prompts
 
   args=(--user tester9 --password-file /root/.testpass)
   prompts=("Use SSH key-only access${TAB}n")
-  run_heavy_scenario 09_PASSWORD_ONLY_PRESET ubuntu:latest 0 verify_password_only_preset presetup_password_file args prompts || true
+  run_heavy_scenario 09_PASSWORD_ONLY_PRESET ubuntu:latest 0 verify_password_only_preset presetup_password_file args prompts
 
   args=()
   prompts=(
@@ -617,7 +642,7 @@ run_all_scenarios() {
     "Enter sudo username${TAB}tester10"
     "Generate secure password automatically${TAB}__NL__"
   )
-  run_heavy_scenario 10_PASSWORD_ONLY_INTERACTIVE ubuntu:latest 0 verify_password_only_interactive - args prompts || true
+  run_heavy_scenario 10_PASSWORD_ONLY_INTERACTIVE ubuntu:latest 0 verify_password_only_interactive - args prompts
 
   args=(22 --user tester11)
   prompts=(
@@ -625,7 +650,7 @@ run_all_scenarios() {
     "Enable passwordless sudo${TAB}y"
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
   )
-  run_heavy_scenario 11_PORT_22_EDGE ubuntu:latest 0 verify_port22_edge - args prompts || true
+  run_heavy_scenario 11_PORT_22_EDGE ubuntu:latest 0 verify_port22_edge - args prompts
 
   args=(--user tester12)
   # shellcheck disable=SC2154 # FIXTURE_* are assigned by lib.sh:generate_fixture_keys, sourced by run.sh before this file
@@ -634,7 +659,7 @@ run_all_scenarios() {
     "Enable passwordless sudo${TAB}y"
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_RSA_PUB}"
   )
-  run_heavy_scenario 12_INVALID_KEY_RSA ubuntu:latest 1 verify_invalid_key_rsa - args prompts || true
+  run_heavy_scenario 12_INVALID_KEY_RSA ubuntu:latest 1 verify_invalid_key_rsa - args prompts
 
   # Regression check: a single-line paste of a PRIVATE key header (what a real terminal
   # paste collapses to, since read -r only consumes the first line) must be caught with
@@ -646,7 +671,7 @@ run_all_scenarios() {
     "Enable passwordless sudo${TAB}y"
     "Paste your SSH PUBLIC KEY${TAB}-----BEGIN OPENSSH PRIVATE KEY-----"
   )
-  run_heavy_scenario 16_SSH_KEY_INLINE_PRIVATE_KEY_REJECTED ubuntu:latest 1 verify_inline_private_key - args prompts || true
+  run_heavy_scenario 16_SSH_KEY_INLINE_PRIVATE_KEY_REJECTED ubuntu:latest 1 verify_inline_private_key - args prompts
 
   args=(--user tester13)
   prompts=(
@@ -654,7 +679,7 @@ run_all_scenarios() {
     "Enable passwordless sudo${TAB}y"
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
   )
-  run_heavy_scenario 13_PROVIDER_USER_CLEANUP ubuntu:latest 0 verify_provider_cleanup presetup_provider_user args prompts || true
+  run_heavy_scenario 13_PROVIDER_USER_CLEANUP ubuntu:latest 0 verify_provider_cleanup presetup_provider_user args prompts
 
   args=(--user svcacct)
   prompts=(
@@ -663,7 +688,7 @@ run_all_scenarios() {
     "Enable passwordless sudo${TAB}y"
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
   )
-  run_heavy_scenario 14_EXISTING_SYSTEM_ACCOUNT ubuntu:latest 0 verify_existing_system_account presetup_system_account args prompts || true
+  run_heavy_scenario 14_EXISTING_SYSTEM_ACCOUNT ubuntu:latest 0 verify_existing_system_account presetup_system_account args prompts
 
   args=()
   prompts=(
@@ -672,7 +697,7 @@ run_all_scenarios() {
     "Invalid username${TAB}tester21"
     "Generate secure password automatically${TAB}__NL__"
   )
-  run_heavy_scenario 21_USERNAME_RETRY_INVALID_CHARS ubuntu:latest 0 verify_username_retry - args prompts || true
+  run_heavy_scenario 21_USERNAME_RETRY_INVALID_CHARS ubuntu:latest 0 verify_username_retry - args prompts
 
   args=(--user tester22)
   prompts=(
@@ -683,14 +708,14 @@ run_all_scenarios() {
     "Passwords did not match${TAB}${MANUAL_TEST_PASSWORD}"
     "Confirm password${TAB}${MANUAL_TEST_PASSWORD}"
   )
-  run_heavy_scenario 22_PASSWORD_MISMATCH_RETRY ubuntu:latest 0 verify_password_mismatch_retry - args prompts || true
+  run_heavy_scenario 22_PASSWORD_MISMATCH_RETRY ubuntu:latest 0 verify_password_mismatch_retry - args prompts
 
   args=(--user svcacct)
   prompts=(
     "Use SSH key-only access${TAB}__NL__"
     "Grant sudo and SSH key access${TAB}n"
   )
-  run_heavy_scenario 23_SYSTEM_ACCOUNT_DECLINED ubuntu:latest 1 verify_system_account_declined presetup_system_account args prompts || true
+  run_heavy_scenario 23_SYSTEM_ACCOUNT_DECLINED ubuntu:latest 1 verify_system_account_declined presetup_system_account args prompts
 
   args=(--user tester24)
   prompts=(
@@ -698,7 +723,7 @@ run_all_scenarios() {
     "Enable passwordless sudo${TAB}y"
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
   )
-  run_heavy_scenario 24_MISSING_PRIVSEP_DIR ubuntu:latest 0 verify_missing_privsep_dir presetup_drop_privsep_dir args prompts || true
+  run_heavy_scenario 24_MISSING_PRIVSEP_DIR ubuntu:latest 0 verify_missing_privsep_dir presetup_drop_privsep_dir args prompts
 
   args=(--user tester17)
   prompts=(
@@ -707,7 +732,7 @@ run_all_scenarios() {
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
     "Remove these existing ALLOW rules too${TAB}n"
   )
-  run_heavy_scenario 17_FOREIGN_UFW_RULES_KEPT ubuntu:latest 0 verify_foreign_ufw_rules_kept presetup_foreign_ufw_rules args prompts || true
+  run_heavy_scenario 17_FOREIGN_UFW_RULES_KEPT ubuntu:latest 0 verify_foreign_ufw_rules_kept presetup_foreign_ufw_rules args prompts
 
   args=(--user tester18 --confirm-window 30)
   prompts=(
@@ -715,7 +740,7 @@ run_all_scenarios() {
     "Enable passwordless sudo${TAB}y"
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
   )
-  run_heavy_scenario 18_CONFIRM_WINDOW ubuntu:latest 0 verify_confirm_window - args prompts || true
+  run_heavy_scenario 18_CONFIRM_WINDOW ubuntu:latest 0 verify_confirm_window - args prompts
 
   args=(--user tester19)
   prompts=(
@@ -724,7 +749,7 @@ run_all_scenarios() {
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
     "Remove these existing ALLOW rules too${TAB}n"
   )
-  run_heavy_scenario 19_ROLLBACK_ON_FAILURE ubuntu:latest 1 verify_rollback_on_failure presetup_fail_at_fail2ban args prompts || true
+  run_heavy_scenario 19_ROLLBACK_ON_FAILURE ubuntu:latest 1 verify_rollback_on_failure presetup_fail_at_fail2ban args prompts
 
   args=(--user tester20)
   prompts=(
@@ -733,62 +758,27 @@ run_all_scenarios() {
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
     "Remove these existing ALLOW rules too${TAB}n"
   )
-  run_heavy_scenario 20_ROLLBACK_UFW_MIDSTEP ubuntu:latest 1 verify_rollback_ufw_midstep presetup_fail_at_ufw_enable args prompts || true
+  run_heavy_scenario 20_ROLLBACK_UFW_MIDSTEP ubuntu:latest 1 verify_rollback_ufw_midstep presetup_fail_at_ufw_enable args prompts
 
   sep
   info "15 — idempotency: re-run on the same container"
   sep
-  # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
-  run_idempotent_rerun || true
-}
-
-run_idempotent_rerun() {
-  local scen_id="15_IDEMPOTENT_RERUN"
-  # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
-  scenario_selected "${scen_id}" || return 0
-  local tag="cfgsrv-test:${scen_id,,}" cname="cfgsrv-test-${scen_id,,}"
-  # shellcheck disable=SC2154 # set as readonly by run.sh before this file is sourced
-  local log1="${RESULTS_DIR}/${scen_id}_run1.log" log2="${RESULTS_DIR}/${scen_id}_run2.log"
-  local -a args=(--user tester15)
-  local -a prompts=(
+  # shellcheck disable=SC2034 # consumed by nameref in run_heavy_scenario
+  args=(--user tester15)
+  # shellcheck disable=SC2034 # consumed by nameref in run_heavy_scenario
+  prompts=(
     "Use SSH key-only access${TAB}__NL__"
     "Enable passwordless sudo${TAB}y"
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
   )
-  local prompts_file
-  prompts_file="$(mktemp)"
-  printf '%s\n' "${prompts[@]}" > "${prompts_file}"
+  run_heavy_scenario 15_IDEMPOTENT_RERUN ubuntu:latest 0 verify_idempotent_rerun - args prompts 2
+}
 
-  build_target_image ubuntu:latest "${tag}"
-  start_target_container "${tag}" "${cname}"
-
-  if ! wait_for_boot "${cname}" 60; then
-    record_result "${scen_id}" FAIL "systemd did not come up"
-    cleanup_scenario "${cname}" "${tag}" "${prompts_file}"
-    return 1
-  fi
-
-  local rc1=0 rc2=0
-  run_interactive "${cname}" "${args[@]}" -- "${prompts_file}" "${log1}" 600 || rc1=$?
-  run_interactive "${cname}" "${args[@]}" -- "${prompts_file}" "${log2}" 600 || rc2=$?
-
-  local status="PASS" note=""
-  # shellcheck disable=SC2094,SC2310 # the log is appended to and inspected by the same helper on purpose; the helper's return code is handled by this conditional
-  if [[ "${rc1}" != 0 || "${rc2}" != 0 ]]; then
-    status="FAIL"
-    note="run1=${rc1} run2=${rc2} (expected both 0)"
-  # The second run must leave the box in exactly the same hardened state as the first —
-  # not just avoid errors. verify_common_hardening also asserts a single UFW LIMIT rule,
-  # which is where a non-idempotent re-run would show up first.
-  elif ! verify_common_hardening "${cname}" "${log2}" tester15 2244 key >> "${log2}" 2>&1; then
-    status="FAIL"
-    note="post-rerun verification failed, see ${log2}"
-  elif ! assert_shell "sudoers: NOPASSWD for tester15" \
-    "docker exec ${cname} grep -q NOPASSWD /etc/sudoers.d/tester15" >> "${log2}" 2>&1; then
-    status="FAIL"
-    note="sudoers NOPASSWD missing after re-run, see ${log2}"
-  fi
-
-  record_result "${scen_id}" "${status}" "${note}"
-  cleanup_scenario "${cname}" "${tag}" "${prompts_file}"
+verify_idempotent_rerun() {
+  local name="$1" log="$2" rc=0
+  # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
+  verify_common_hardening "${name}" "${log}" tester15 2244 key || rc=1
+  assert_shell "sudoers: NOPASSWD for tester15" \
+    "docker exec ${name} grep -q NOPASSWD /etc/sudoers.d/tester15" || rc=1
+  return "${rc}"
 }

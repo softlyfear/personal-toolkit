@@ -16,11 +16,11 @@ readonly TESTING_DIR="/work/repo/.opencode/testing/own-script" # path inside the
 readonly REPO_MOUNT_SRC="${HOST_REPO_PATH}"                    # path as seen by the daemon
 # Deliberately inside the container: scenario logs are working files, not artefacts,
 # and are discarded with the container instead of accumulating in the repo.
-RESULTS_DIR="/tmp/results/$(date +%Y%m%d_%H%M%S)"
-readonly RESULTS_DIR
-readonly FULL_CLEAN="${FULL_CLEAN:-1}"
-
-mkdir -p "${RESULTS_DIR}"
+umask 077
+RESULTS_DIR="$(mktemp -d /tmp/cfgsrv-test.XXXXXXXXXX)"
+RUN_ID="${RESULTS_DIR##*.}"
+RUN_ID="${RUN_ID,,}"
+readonly RESULTS_DIR RUN_ID
 
 # shellcheck source=./lib.sh
 source "${TESTING_DIR}/lib.sh"
@@ -28,20 +28,25 @@ source "${TESTING_DIR}/lib.sh"
 source "${TESTING_DIR}/scenarios.sh"
 
 trap full_teardown EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Scenario logs live only in this container, so anything a failure needs must be on
 # stderr before it exits.
 dump_failed_logs() {
-  local row id status note
+  local row id status _note log
   for row in "${RESULTS_ROWS[@]}"; do
-    IFS='|' read -r id status note <<< "${row}"
+    IFS='|' read -r id status _note <<< "${row}"
     if [[ "${status}" == "PASS" ]]; then
       continue
     fi
     sep
-    err_ "${id} — [ERROR] lines from scenario log (verify assertions can bury a single"
-    err_ "failure under dozens of later OK lines, so tail alone loses it):"
-    grep -n '\[ERROR\]' "${RESULTS_DIR}/${id}"*.log >&2 2> /dev/null || true
+    for log in "${RESULTS_DIR}/${id}"*.log; do
+      [[ -f "${log}" ]] || continue
+      err_ "${log##*/} — errors and last 25 lines (passwords redacted):"
+      sed -E 's/\x1b\[[0-9;]*m//g; s/(Password:).*/\1 [redacted]/' "${log}" \
+        | awk '/\[ERROR\]/ { print NR ": " $0 } { tail[NR % 25] = $0 } END { for (i = (NR > 25 ? NR - 24 : 1); i <= NR; i++) print tail[i % 25] }' >&2
+    done
   done
 }
 
@@ -55,7 +60,7 @@ main() {
     exit 1
   fi
 
-  CREATED_VOLUME="cfgsrv-test-aptcache-$$"
+  CREATED_VOLUME="cfgsrv-test-aptcache-${RUN_ID}"
   docker volume create "${CREATED_VOLUME}" > /dev/null
 
   info "Generating disposable test SSH keys (mktemp, never committed)..."
@@ -63,12 +68,13 @@ main() {
 
   run_all_scenarios
 
-  set +e
-  print_summary >&2
-  local overall_rc=$?
-  set -e
-
-  cleanup_fixture_keys
+  if ((${#RESULTS_ROWS[@]} == 0)); then
+    err_ "No scenarios matched filter '${SCENARIO_FILTER:-}'"
+    exit 1
+  fi
+  local overall_rc=0
+  # shellcheck disable=SC2310 # summary returns nonzero when any scenario failed
+  print_summary >&2 || overall_rc=$?
 
   sep
   if [[ "${overall_rc}" -eq 0 ]]; then

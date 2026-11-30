@@ -11,43 +11,56 @@ sep() { echo -e "\033[35m-------------------------------------------------------
 readonly TARGET_MEMORY="${TARGET_MEMORY:-2g}"
 readonly TARGET_CPUS="${TARGET_CPUS:-2}"
 
-# --- Created-resource registry: guarantees cleanup on any exit, including Ctrl-C ---
+# --- Created-resource registry: retry scenario cleanup on exit ---
 
-declare -ag CREATED_CONTAINERS=()
-declare -ag CREATED_IMAGES=()
+declare -Ag CREATED_CONTAINERS=()
+declare -Ag CREATED_IMAGES=()
 CREATED_VOLUME=""
 
-register_container() { CREATED_CONTAINERS+=("$1"); }
-register_image() { CREATED_IMAGES+=("$1"); }
-
-cleanup_all() {
-  local c i
-  for c in "${CREATED_CONTAINERS[@]:-}"; do
-    [[ -z "${c}" ]] && continue
-    docker rm -f "${c}" > /dev/null 2>&1 || true
-  done
-  CREATED_CONTAINERS=()
-  for i in "${CREATED_IMAGES[@]:-}"; do
-    [[ -z "${i}" ]] && continue
-    docker rmi -f "${i}" > /dev/null 2>&1 || true
-  done
-  CREATED_IMAGES=()
+remove_resource() {
+  local kind="$1" name="$2" remaining
+  docker "${kind}" rm -f "${name}" > /dev/null 2>&1 && return 0
+  # A failed create can leave nothing to remove. Distinguish that from a
+  # cleanup failure or an unreachable daemon, and never prune shared state.
+  case "${kind}" in
+    container) remaining="$(docker container ls -a --format '{{.Names}}')" || return 1 ;;
+    image) remaining="$(docker image ls -a --format '{{.Repository}}:{{.Tag}}')" || return 1 ;;
+    volume) remaining="$(docker volume ls --format '{{.Name}}')" || return 1 ;;
+    *) return 1 ;;
+  esac
+  ! grep -Fxq -- "${name}" <<< "${remaining}"
 }
 
 full_teardown() {
-  cleanup_all
+  local rc=$? c i
+  for c in "${!CREATED_CONTAINERS[@]}"; do
+    # shellcheck disable=SC2310 # cleanup failure is handled explicitly
+    if ! remove_resource container "${c}"; then
+      err_ "Could not remove container ${c}"
+      rc=1
+    fi
+  done
+  for i in "${!CREATED_IMAGES[@]}"; do
+    # shellcheck disable=SC2310 # cleanup failure is handled explicitly
+    if ! remove_resource image "${i}"; then
+      err_ "Could not remove image ${i}"
+      rc=1
+    fi
+  done
   if [[ -n "${CREATED_VOLUME}" ]]; then
-    docker volume rm -f "${CREATED_VOLUME}" > /dev/null 2>&1 || true
+    # shellcheck disable=SC2310 # cleanup failure is handled explicitly
+    if ! remove_resource volume "${CREATED_VOLUME}"; then
+      err_ "Could not remove volume ${CREATED_VOLUME}"
+      rc=1
+    fi
   fi
-  if [[ "${FULL_CLEAN:-1}" == "1" ]]; then
-    docker rmi -f jrei/systemd-ubuntu:latest > /dev/null 2>&1 || true
-    docker builder prune -f > /dev/null 2>&1 || true
-    docker image prune -f > /dev/null 2>&1 || true
+  # shellcheck disable=SC2154 # set as readonly by run.sh before this file is sourced
+  if ! rm -rf -- "${RESULTS_DIR}"; then
+    err_ "Could not remove temporary results directory"
+    rc=1
   fi
+  exit "${rc}"
 }
-
-trap 'cleanup_all' ERR
-trap 'cleanup_all; exit 130' INT TERM
 
 # --- Build and start the target container ---
 
@@ -76,7 +89,6 @@ build_target_image() {
       return 1
       ;;
   esac
-  register_image "${tag}"
 }
 
 # start_target_container <tag> <name>
@@ -90,20 +102,25 @@ start_target_container() {
     --memory "${TARGET_MEMORY}" --cpus "${TARGET_CPUS}" \
     --tmpfs /run --tmpfs /run/lock \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-    -v "${REPO_MOUNT_SRC}:/opt/repo:ro" \
+    -v "${REPO_MOUNT_SRC}/server-scripts/configuring_server.sh:/opt/repo/server-scripts/configuring_server.sh:ro" \
     -v "${CREATED_VOLUME}:/var/cache/apt/archives" \
     "${tag}" > /dev/null
-  register_container "${name}"
 }
 
 # wait_for_boot <name> [timeout_sec]
 wait_for_boot() {
-  local name="$1" timeout="${2:-60}" waited=0 state=""
+  local name="$1" timeout="${2:-60}" waited=0 state="" running
   while ((waited < timeout)); do
     # systemctl is-system-running exits non-zero for "degraded" (a normal state for
     # systemd-in-docker) — check its stdout text directly, not its exit code.
     state="$(docker exec "${name}" systemctl is-system-running 2> /dev/null || true)"
     [[ "${state}" =~ ^(running|degraded)$ ]] && return 0
+    running="$(docker container inspect --format '{{.State.Running}}' "${name}")" || return 1
+    if [[ "${running}" != "true" ]]; then
+      err_ "Container '${name}' exited before systemd was ready"
+      docker logs --tail 20 "${name}" >&2 || true
+      return 1
+    fi
     sleep 1
     ((waited++)) || true
   done
@@ -133,11 +150,7 @@ run_interactive() {
     printf -v cmd '%s %q' "${cmd}" "${a}"
   done
 
-  set +e
   expect "${TESTING_DIR}/drive.exp" "${cmd}" "${prompts_file}" "${log_file}" "${per_timeout}"
-  local rc=$?
-  set -e
-  return "${rc}"
 }
 
 # --- Assertions: run via docker exec against an already-started container ---
@@ -177,17 +190,13 @@ assert_shell() {
 FIXTURE_DIR=""
 
 generate_fixture_keys() {
-  FIXTURE_DIR="$(mktemp -d)"
+  FIXTURE_DIR="$(mktemp -d "${RESULTS_DIR}/keys.XXXXXXXXXX")"
   ssh-keygen -t ed25519 -N '' -C 'test-harness' -f "${FIXTURE_DIR}/id_ed25519" > /dev/null
   ssh-keygen -t rsa -b 2048 -N '' -C 'test-harness-rsa' -f "${FIXTURE_DIR}/id_rsa" > /dev/null
   # shellcheck disable=SC2034 # assigned here, consumed by name (nameref) in the helper below
   FIXTURE_ED25519_PUB="$(cat "${FIXTURE_DIR}/id_ed25519.pub")"
   # shellcheck disable=SC2034 # assigned here, consumed by name (nameref) in the helper below
   FIXTURE_RSA_PUB="$(cat "${FIXTURE_DIR}/id_rsa.pub")"
-}
-
-cleanup_fixture_keys() {
-  [[ -n "${FIXTURE_DIR}" && -d "${FIXTURE_DIR}" ]] && rm -rf "${FIXTURE_DIR}"
 }
 
 # --- Scenario results ---
@@ -215,22 +224,21 @@ print_summary() {
 
 # --- Generic scenario runner: target container + expect dialog + verify ---
 
-# cleanup_scenario <container_name> <image_tag> <prompts_file>
+# cleanup_scenario <container_name> <image_tag>
 cleanup_scenario() {
-  local cname="$1" tag="$2" prompts_file="$3" i
-  docker rm -f "${cname}" > /dev/null 2>&1 || true
-  docker rmi -f "${tag}" > /dev/null 2>&1 || true
-  rm -f "${prompts_file}"
-  for i in "${!CREATED_CONTAINERS[@]}"; do
-    [[ "${CREATED_CONTAINERS[${i}]}" == "${cname}" ]] && unset 'CREATED_CONTAINERS[i]'
-  done
-  for i in "${!CREATED_IMAGES[@]}"; do
-    [[ "${CREATED_IMAGES[${i}]}" == "${tag}" ]] && unset 'CREATED_IMAGES[i]'
-  done
+  local cname="$1" tag="$2"
+  # shellcheck disable=SC2310 # the EXIT trap retries failed removals
+  if remove_resource container "${cname}"; then
+    unset 'CREATED_CONTAINERS[$cname]'
+  fi
+  # shellcheck disable=SC2310 # the EXIT trap retries failed removals
+  if remove_resource image "${tag}"; then
+    unset 'CREATED_IMAGES[$tag]'
+  fi
 }
 
 # run_heavy_scenario <id> <base_image> <expected_exit> <verify_fn|-> <presetup_fn|-> \
-#                     <args_array_name> <prompts_array_name>
+#                     <args_array_name> <prompts_array_name> [runs]
 # SCENARIO_FILTER=<substring> runs only the matching scenarios. A full matrix is ~25 min,
 # which is too slow a loop when iterating on one scenario; unset it for the real run.
 scenario_selected() {
@@ -245,51 +253,58 @@ run_heavy_scenario() {
   # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
   scenario_selected "${scen_id}" || return 0
 
-  local tag="cfgsrv-test:${scen_id,,}"
-  local cname="cfgsrv-test-${scen_id,,}"
-  # shellcheck disable=SC2154 # set as readonly by run.sh before this file is sourced
-  local log_file="${RESULTS_DIR}/${scen_id}.log"
-  local prompts_file
-  prompts_file="$(mktemp)"
-  printf '%s\n' "${prompts_ref[@]}" > "${prompts_file}"
+  # shellcheck disable=SC2154 # RUN_ID is set by run.sh
+  local tag="cfgsrv-test:${RUN_ID}-${scen_id,,}" cname="cfgsrv-test-${RUN_ID}-${scen_id,,}"
+  local runs="${8:-1}" prompts_file="${RESULTS_DIR}/${scen_id}.prompts"
+  if ! printf '%s\n' "${prompts_ref[@]}" > "${prompts_file}"; then
+    record_result "${scen_id}" FAIL "could not write prompt fixture"
+    return
+  fi
 
+  CREATED_IMAGES["${tag}"]=1
   info "[${scen_id}] Building image (${base_image})..."
   # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
   if ! build_target_image "${base_image}" "${tag}"; then
     record_result "${scen_id}" FAIL "docker build failed"
-    rm -f "${prompts_file}"
-    return 1
+    return
   fi
 
+  CREATED_CONTAINERS["${cname}"]=1
   info "[${scen_id}] Starting container..."
-  start_target_container "${tag}" "${cname}"
-
-  # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
-  if ! wait_for_boot "${cname}" 60; then
-    record_result "${scen_id}" FAIL "systemd did not come up in 60s"
-    cleanup_scenario "${cname}" "${tag}" "${prompts_file}"
-    return 1
-  fi
-
-  [[ "${presetup_fn}" != "-" ]] && "${presetup_fn}" "${cname}"
-
-  info "[${scen_id}] Running dialog via expect..."
-  local rc=0
-  # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
-  run_interactive "${cname}" "${args_ref[@]}" -- "${prompts_file}" "${log_file}" 600 || rc=$?
-
   local status="PASS" note=""
-  if [[ "${rc}" != "${expected_exit}" ]]; then
+  local log_file="${RESULTS_DIR}/${scen_id}.log" run rc
+  # shellcheck disable=SC2310 # each preparation failure is reported for this scenario
+  if ! start_target_container "${tag}" "${cname}"; then
     status="FAIL"
-    note="exit=${rc}, expected ${expected_exit} (see ${log_file})"
-  elif [[ "${verify_fn}" != "-" ]]; then
-    # shellcheck disable=SC2094 # the log file is appended to and inspected by the same helper on purpose
-    if ! "${verify_fn}" "${cname}" "${log_file}" >> "${log_file}" 2>&1; then
-      status="FAIL"
-      note="verify failed, see ${log_file}"
-    fi
+    note="docker run failed"
+  elif ! wait_for_boot "${cname}" 60; then
+    status="FAIL"
+    note="systemd did not come up"
+  elif [[ "${presetup_fn}" != "-" ]] && ! "${presetup_fn}" "${cname}" > "${log_file}" 2>&1; then
+    status="FAIL"
+    note="presetup failed, see ${log_file}"
+  else
+    for ((run = 1; run <= runs; run++)); do
+      if ((runs > 1)); then
+        log_file="${RESULTS_DIR}/${scen_id}_run${run}.log"
+      fi
+      info "[${scen_id}] Running dialog via expect (${run}/${runs})..."
+      rc=0
+      # shellcheck disable=SC2310 # record the exact exit code below
+      run_interactive "${cname}" "${args_ref[@]}" -- "${prompts_file}" "${log_file}" 600 || rc=$?
+      # shellcheck disable=SC2094 # verifiers read the transcript while appending assertion results
+      if [[ "${rc}" != "${expected_exit}" ]]; then
+        status="FAIL"
+        note="exit=${rc}, expected ${expected_exit} (see ${log_file})"
+        break
+      elif [[ "${verify_fn}" != "-" ]] && ! "${verify_fn}" "${cname}" "${log_file}" >> "${log_file}" 2>&1; then
+        status="FAIL"
+        note="verify failed, see ${log_file}"
+        break
+      fi
+    done
   fi
 
   record_result "${scen_id}" "${status}" "${note}"
-  cleanup_scenario "${cname}" "${tag}" "${prompts_file}"
+  cleanup_scenario "${cname}" "${tag}"
 }
