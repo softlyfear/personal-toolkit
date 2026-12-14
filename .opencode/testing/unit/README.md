@@ -7,8 +7,8 @@
 | Unit     | `.opencode/testing/unit/*.bats` | `bats .opencode/testing/unit/` (seconds)        | Pure logic: parsing, validation, sanitising, formatting     |
 | Scenario | `.opencode/testing/<suite>/`    | Docker, `run.sh` per suite (minutes to hours) | Real behaviour of systemctl / ufw / fail2ban / sshd / apt   |
 
-Both are gated by `.opencode/lint.sh`, which runs `shfmt -d`, then `shellcheck -x -S style`, then
-`bats .opencode/testing/unit/`, and fails on any non-zero exit.
+`.opencode/lint.sh` runs `shfmt -d`, `shellcheck -x -S style`, `bats .opencode/testing/unit/`,
+Ruff and the pdf-prep pytest suite. Docker scenarios run separately.
 
 ---
 
@@ -39,7 +39,10 @@ scenario layer.
 ## Scenario layer
 
 Five Docker suites, each with a driver container (docker CLI + expect) driving a disposable systemd target
-container. 62 scenarios total: `own-script` 20, `devsetup` 12, `svcctl` 11, `xrdp` 10, `sysupdate` 9.
+container. `driver.sh` and `docker.sh` share the per-run resource registry, startup checks,
+reporting and cleanup. The systemd base is built once per run using the LTS version from the
+Ubuntu driver. Each scenario gets a clean container and its own image tag. Only the current
+run's tags, containers and apt cache are removed.
 
 Two scenarios exercise `rollback_on_failure()`, and they are not redundant. `19_ROLLBACK_ON_FAILURE` forces
 a deterministic failure in step 6 (a `fail2ban.service` drop-in with `ExecStartPre=/bin/false`, written

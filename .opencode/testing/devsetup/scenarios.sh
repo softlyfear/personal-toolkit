@@ -176,8 +176,8 @@ run_all_scenarios() {
   sep
   info "12 — idempotency: install git twice on the same container"
   sep
-  # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
-  run_idempotent_rerun || true
+  args=(git)
+  run_scenario 12_IDEMPOTENT_RERUN 0 verify_git_only - args "" 2
 
   args=(compose)
   run_scenario 13_COMPOSE_ONLY 0 verify_compose_only - args || true
@@ -201,33 +201,4 @@ run_all_scenarios() {
     "Install gh${TAB}y"
   )
   run_scenario 16_INTERACTIVE_COMPOSE_GH 0 verify_compose_gh - args prompts || true
-}
-
-run_idempotent_rerun() {
-  local scen_id="12_IDEMPOTENT_RERUN"
-  local tag="devsetup-test:${scen_id,,}" cname="devsetup-test-${scen_id,,}"
-  # shellcheck disable=SC2154 # set as readonly by run.sh before this file is sourced
-  local log1="${RESULTS_DIR}/${scen_id}_run1.log" log2="${RESULTS_DIR}/${scen_id}_run2.log"
-
-  build_target_image ubuntu:latest "${tag}"
-  start_target_container "${tag}" "${cname}"
-
-  if ! wait_for_boot "${cname}" 60; then
-    record_result "${scen_id}" FAIL "systemd did not come up"
-    cleanup_scenario "${cname}" "${tag}"
-    return 1
-  fi
-
-  local rc1=0 rc2=0
-  run_noninteractive "${cname}" "${log1}" git || rc1=$?
-  run_noninteractive "${cname}" "${log2}" git || rc2=$?
-
-  local status="PASS" note=""
-  if [[ "${rc1}" != 0 || "${rc2}" != 0 ]]; then
-    status="FAIL"
-    note="run1=${rc1} run2=${rc2} (expected both 0)"
-  fi
-
-  record_result "${scen_id}" "${status}" "${note}"
-  cleanup_scenario "${cname}" "${tag}"
 }

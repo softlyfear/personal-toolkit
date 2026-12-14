@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+import subprocess
 import tempfile
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import pymupdf
 import pytest
-from pdfprep import compress, config, ocr, pdfdoc, split, translate
+from pdfprep import cli, compress, config, ocr, pdfdoc, providers, split, translate
 from pdfprep.extract import Block
 from pdfprep.ui import PdfPrepError
 
@@ -180,6 +185,13 @@ def test_url_gate_rejects_a_url_that_only_contains_the_source_url(tmp_path) -> N
     assert status == "fail"
 
 
+def test_url_gate_fails_closed_on_malformed_block_data(tmp_path) -> None:
+    blocks = tmp_path / "blocks.json"
+    for payload in ("null", "{}", "[null]", '[{"source": 3}]'):
+        blocks.write_text(payload, encoding="utf-8")
+        assert translate.verify_urls(blocks)[0] == "fail"
+
+
 def test_checkpoint_ignores_a_different_language_and_changed_source(tmp_path) -> None:
     block = Block(
         id="p1_b1",
@@ -192,7 +204,8 @@ def test_checkpoint_ignores_a_different_language_and_changed_source(tmp_path) ->
     )
     path = translate._checkpoint_path(tmp_path, "manual", "russian")
     translate._write_checkpoint(path, "russian", [block], {"p1_b1": "натяжение"})
-    assert translate._load_checkpoint(path, [block])["p1_b1"] == "натяжение"
+    assert translate._load_checkpoint(path, [block], "russian")["p1_b1"] == "натяжение"
+    assert translate._load_checkpoint(path, [block], "german") == {}
     changed = Block(
         id="p1_b1",
         page=0,
@@ -202,6 +215,200 @@ def test_checkpoint_ignores_a_different_language_and_changed_source(tmp_path) ->
         size=11,
         level=0,
     )
-    assert translate._load_checkpoint(path, [changed]) == {}
+    assert translate._load_checkpoint(path, [changed], "russian") == {}
     german = translate._checkpoint_path(tmp_path, "manual", "german")
     assert not german.exists()
+
+
+def test_list_and_doctor_do_not_overwrite_existing_files(make_pdf) -> None:
+    make_pdf("manual", 1, illustrated)
+    cfg = replace(config.load(), ocr_enabled=False)
+    probe = cfg.task_dir / ".pdfprep-write-test"
+    probe.write_bytes(b"existing")
+    cli.cmd_doctor(SimpleNamespace(llm=False), cfg)
+    assert probe.read_bytes() == b"existing"
+    assert cli.cmd_list(SimpleNamespace(scope=None), cfg) == 0
+    assert not list(cfg.result_dir.iterdir())
+
+
+@pytest.mark.parametrize("args", [["split"], ["translate", "--lang", "german"], ["list"]])
+def test_unreadable_input_cannot_be_reported_as_success(isolated_home, args):
+    (isolated_home / "task" / "broken.pdf").write_bytes(b"not a document")
+    assert cli.main(args) == 1
+
+
+def test_scoped_rerun_reuses_the_slug_from_a_batch(tmp_path) -> None:
+    first, second = (tmp_path / folder / "manual.pdf" for folder in ("a", "b"))
+    result = tmp_path / "out"
+    batch = pdfdoc.unique_slugs([first, second], tmp_path, result)
+    assert pdfdoc.unique_slugs([second], tmp_path, result)[second] == batch[second]
+
+
+def test_split_rolls_back_three_digit_markdown_parts_without_touching_notes(tmp_path) -> None:
+    original = tmp_path / "manual--100_previous.md"
+    original.write_bytes(b"old")
+    notes = tmp_path / "manual--part_notes.pdf"
+    notes.write_bytes(b"notes")
+    with (
+        pytest.raises(OSError, match="interrupted"),
+        split._held_previous_run(tmp_path, "manual", tmp_path / "manual.pdf"),
+    ):
+        assert notes.read_bytes() == b"notes"
+        original.write_bytes(b"new")
+        raise OSError("interrupted")
+    assert original.read_bytes() == b"old"
+
+
+def test_compress_does_not_reingest_a_nested_result_directory(make_pdf) -> None:
+    source = make_pdf("original", 1, illustrated)
+    result = source.parent / "results"
+    cfg = config.load(result_dir=str(result))
+    for _ in range(2):
+        assert cli.cmd_compress(SimpleNamespace(scope=None), cfg) == 0
+    assert list(result.rglob("*.pdf")) == [result / source.name]
+
+
+def test_failed_compression_copy_preserves_previous_result(make_pdf, monkeypatch) -> None:
+    source = make_pdf("manual", 2, illustrated)
+    cfg = config.load()
+    dst = cfg.result_dir / source.name
+    dst.write_bytes(b"previous")
+
+    def interrupted(_src, dest):
+        dest.write_bytes(b"partial")
+        raise OSError("out of space")
+
+    monkeypatch.setattr(shutil, "copyfile", interrupted)
+    assert cli.cmd_compress(SimpleNamespace(scope=None), cfg) == 1
+    assert dst.read_bytes() == b"previous"
+    assert list(cfg.result_dir.iterdir()) == [dst]
+
+
+@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf")])
+def test_invalid_split_limits_fail_at_intake(value) -> None:
+    with pytest.raises(PdfPrepError, match="max_part_mb"):
+        config.load(max_part_mb=value)
+
+
+@pytest.mark.parametrize("value", [None, "bad\0text", "\ud800"])
+def test_translation_rejects_bad_values_and_keeps_last_result(make_pdf, value) -> None:
+    source = make_pdf("manual", 1, illustrated)
+    cfg = config.load()
+    dst = cfg.result_dir / "manual--translated.md"
+    dst.write_bytes(b"previous")
+    calls = []
+
+    def invalid(_system, payload, _schema):
+        calls.append(payload)
+        return json.dumps(dict.fromkeys(json.loads(payload), value))
+
+    with pytest.raises(PdfPrepError, match="unresolved"):
+        translate.translate_source(
+            source,
+            cfg,
+            pdfdoc.inspect(source),
+            provider=SimpleNamespace(complete=invalid),
+            target_lang="german",
+            output_format="markdown",
+        )
+    assert len(calls) == translate.MAX_ATTEMPTS
+    assert dst.read_bytes() == b"previous"
+
+
+def test_translation_does_not_silently_choose_the_last_duplicate_id() -> None:
+    with pytest.raises(ValueError, match="duplicate"):
+        translate._parse_reply('{"p1_b1": "one", "p1_b1": "two"}')
+
+
+def test_resume_checks_exact_language_and_glossary_even_when_slugs_collide(make_pdf) -> None:
+    source = make_pdf("manual", 1, illustrated)
+    cfg = config.load()
+    info = pdfdoc.inspect(source)
+    calls = []
+
+    def echo(system, payload, _schema):
+        calls.append(system)
+        return payload
+
+    for language, glossary in [("中文", ""), ("日本語", ""), ("日本語", "A"), ("日本語", "A")]:
+        translate.translate_source(
+            source,
+            cfg,
+            info,
+            provider=SimpleNamespace(complete=echo),
+            target_lang=language,
+            output_format="markdown",
+            glossary=glossary,
+        )
+    assert len(calls) == 3
+
+
+def test_translation_rename_failure_restores_matching_metadata(make_pdf, monkeypatch):
+    source = make_pdf("manual", 1, illustrated)
+    cfg = config.load()
+    previous = cfg.result_dir / "manual--translated.md"
+    metadata = cfg.result_dir / "manual--blocks.json"
+    previous.write_bytes(b"old translation")
+    metadata.write_bytes(b"old metadata")
+    rename = Path.replace
+
+    def fail_publish(path, target):
+        if target == previous:
+            raise OSError("locked")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail_publish)
+    with pytest.raises(OSError, match="locked"):
+        translate.translate_source(
+            source,
+            cfg,
+            pdfdoc.inspect(source),
+            provider=SimpleNamespace(complete=lambda _system, payload, _schema: payload),
+            target_lang="german",
+            output_format="markdown",
+        )
+    assert previous.read_bytes() == b"old translation"
+    assert metadata.read_bytes() == b"old metadata"
+
+
+@pytest.mark.parametrize("name", [config.ANTHROPIC_API, config.OPENAI_COMPATIBLE])
+def test_api_failure_is_scoped_and_closes_the_client(name, monkeypatch):
+    import anthropic
+    import openai
+
+    monkeypatch.setenv("TEST_PROVIDER_KEY", "fixture")
+    provider = providers.build(
+        config.LlmConfig(provider=name, model="fixture", api_key_env="TEST_PROVIDER_KEY")
+    )
+    client = provider._client()
+    monkeypatch.setattr(provider, "_client", lambda: client)
+
+    def reject(**_kwargs):
+        error = anthropic.AnthropicError if name == config.ANTHROPIC_API else openai.OpenAIError
+        raise error("private-diagnostic")
+
+    endpoint = client.messages if name == config.ANTHROPIC_API else client.chat.completions
+    monkeypatch.setattr(endpoint, "create", reject)
+    with pytest.raises(PdfPrepError, match="request failed") as caught:
+        provider.check()
+    assert "private-diagnostic" not in str(caught.value)
+    assert client.is_closed()
+
+
+def test_claude_cli_keeps_source_text_off_argv_and_rejects_empty_reply(monkeypatch):
+    provider = providers.build(config.LlmConfig())
+    monkeypatch.setattr(provider, "_binary", lambda: "claude")
+    calls = []
+
+    def run(command, **kwargs):
+        assert kwargs["input"] not in command
+        prompt = Path(kwargs["cwd"], command[command.index("--system-prompt-file") + 1])
+        assert "ready" in prompt.read_text(encoding="utf-8")
+        assert prompt.read_text(encoding="utf-8") not in command
+        calls.append(Path(kwargs["cwd"]))
+        return subprocess.CompletedProcess(command, 0, " ", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(PdfPrepError, match="empty reply"):
+        provider.check()
+    assert not calls[0].exists()

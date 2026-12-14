@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import io
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import pikepdf
 import pymupdf
 from PIL import Image
 
+from pdfprep.pdfdoc import staged_output
 from pdfprep.ui import PdfPrepError, warn
 
 MB = 1_000_000
@@ -210,9 +212,7 @@ def _feature_counts(doc: pymupdf.Document) -> tuple[int, int, int]:
 
 def verify(src: Path, out: Path, *, dpi: int, sample: int, strict_pixels: bool) -> Acceptance:
     report = Acceptance()
-    before = pymupdf.open(src)
-    after = pymupdf.open(out)
-    try:
+    with pymupdf.open(src) as before, pymupdf.open(out) as after:
         if before.page_count != after.page_count:
             report.record("structure", "fail", f"{before.page_count} vs {after.page_count} pages")
             return report
@@ -233,7 +233,7 @@ def verify(src: Path, out: Path, *, dpi: int, sample: int, strict_pixels: bool) 
         pages = _sample_pages(before.page_count, sample)
         mismatched = [i for i in pages if before[i].get_text("text") != after[i].get_text("text")]
         has_text = any(before[i].get_text("text").strip() for i in pages)
-        if not has_text:
+        if not has_text and not mismatched:
             report.record("text_identity", "n/a", "no text layer in the sampled pages")
         else:
             report.record(
@@ -271,7 +271,7 @@ def verify(src: Path, out: Path, *, dpi: int, sample: int, strict_pixels: bool) 
                 f"annots/embedded/outline {counts_before} vs {counts_after}",
             )
         except Exception as exc:
-            report.record("features", "not run", str(exc)[:80])
+            report.record("features", "fail", str(exc)[:80])
 
         report.record(
             "integrity",
@@ -280,9 +280,6 @@ def verify(src: Path, out: Path, *, dpi: int, sample: int, strict_pixels: bool) 
             else "fail",
             f"{len(pages)} pages rendered without error",
         )
-    finally:
-        before.close()
-        after.close()
     return report
 
 
@@ -298,10 +295,9 @@ def compress_file(
 ) -> CompressResult:
     work_dir.mkdir(parents=True, exist_ok=True)
     size_in = src.stat().st_size
-    stage = work_dir / f"{src.stem}.lossless.pdf"
-    lossy = work_dir / f"{src.stem}.lossy.pdf"
-    # a rejected run must not leave source-sized intermediates behind in the work dir
-    try:
+    with tempfile.TemporaryDirectory(dir=work_dir) as directory:
+        stage = Path(directory) / "lossless.pdf"
+        lossy = Path(directory) / "lossy.pdf"
         try:
             lossless_pass(src, stage)
         except Exception as exc:
@@ -358,11 +354,8 @@ def compress_file(
         # copyfile, not read_bytes/write_bytes: a 100 MB source would otherwise go through RAM.
         # src and dst are the same file when a part is recompressed in place and shows no gain.
         if not (dst.exists() and deliverable.samefile(dst)):
-            shutil.copyfile(deliverable, dst)
-    finally:
-        for leftover in (stage, lossy):
-            if leftover.exists() and leftover != dst:
-                leftover.unlink()
+            with staged_output(dst) as target:
+                shutil.copyfile(deliverable, target)
 
     return CompressResult(
         size_in=size_in,

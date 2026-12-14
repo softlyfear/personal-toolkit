@@ -85,3 +85,11 @@ setup() {
   assert_success
   assert_output "SOURCED"
 }
+
+@test "all cannot silently swallow extra service names" {
+  id() { echo 0; }
+  systemctl() { echo attempted; }
+  run main stop all invalid
+  assert_failure
+  refute_output --partial attempted
+}

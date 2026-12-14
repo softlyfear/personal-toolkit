@@ -14,7 +14,7 @@ presetup_remove_sudo() {
   docker exec "$1" bash -c 'SUDO_FORCE_REMOVE=yes apt-get remove -y --purge -qq sudo >/dev/null'
 }
 presetup_nonroot_user() {
-  docker exec "$1" useradd -m -s /bin/bash updatetester
+  docker exec "$1" useradd -m -s /bin/bash updatetester || return 1
   docker exec "$1" bash -c "echo 'updatetester ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/updatetester && chmod 440 /etc/sudoers.d/updatetester"
 }
 
@@ -96,11 +96,8 @@ run_simple() {
   shift 5
   # shellcheck disable=SC2154 # set as readonly by run.sh before this file is sourced
   local log_file="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-
-  [[ "${presetup_fn}" != "-" ]] && "${presetup_fn}" "${cname}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname "${presetup_fn}" || return 1
 
   local rc=0
   "${runner_fn}" "${cname}" "${log_file}" "$@" || rc=$?
@@ -123,11 +120,8 @@ run_simple() {
 run_nonroot_no_sudo() {
   local scen_id="04_NONROOT_NO_SUDO"
   local log="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-  presetup_nonroot_user "${cname}"
-  presetup_remove_sudo "${cname}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_nonroot_user presetup_remove_sudo || return 1
 
   local rc=0
   run_update_system_all "${cname}" "${log}" -u updatetester || rc=$?
@@ -150,9 +144,8 @@ run_nonroot_no_sudo() {
 run_idempotent_rerun() {
   local scen_id="05_IDEMPOTENT_RERUN"
   local log1="${RESULTS_DIR}/${scen_id}_run1.log" log2="${RESULTS_DIR}/${scen_id}_run2.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname || return 1
 
   local rc1=0 rc2=0
   run_update_system_all "${cname}" "${log1}" || rc1=$?
@@ -170,12 +163,10 @@ run_idempotent_rerun() {
 run_install_fresh_then_idempotent() {
   local scen_id="INSTALL_SYSUPDATE_FRESH_AND_IDEMPOTENT"
   local log1="${RESULTS_DIR}/${scen_id}_fresh.log" log2="${RESULTS_DIR}/${scen_id}_idempotent.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_workspace_download || return 1
 
   local rc1=0 rc2=0
-  presetup_workspace_download "${cname}" install_sysupdate.sh update_system_all.sh
   run_install_sysupdate "${cname}" "${log1}" || rc1=$?
 
   local status="PASS" note=""
@@ -219,10 +210,8 @@ run_install_fresh_then_idempotent() {
 run_install_missing_wget() {
   local scen_id="06_INSTALL_SYSUPDATE_MISSING_WGET"
   local log="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-  presetup_remove_wget "${cname}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_remove_wget || return 1
 
   local rc=0
   run_install_sysupdate "${cname}" "${log}" || rc=$?
@@ -245,11 +234,8 @@ run_install_missing_wget() {
 run_install_nonroot_sudo() {
   local scen_id="07_INSTALL_SYSUPDATE_NONROOT_SUDO"
   local log="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-  presetup_nonroot_user "${cname}"
-  presetup_workspace_download "${cname}" install_sysupdate.sh update_system_all.sh
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_nonroot_user presetup_workspace_download || return 1
 
   local rc=0
   run_install_sysupdate "${cname}" "${log}" -u updatetester || rc=$?
@@ -277,11 +263,8 @@ run_install_nonroot_sudo() {
 run_install_nonroot_no_sudo() {
   local scen_id="08_INSTALL_SYSUPDATE_NONROOT_NO_SUDO"
   local log="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-  presetup_nonroot_user "${cname}"
-  presetup_remove_sudo "${cname}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_nonroot_user presetup_remove_sudo || return 1
 
   local rc=0
   run_install_sysupdate "${cname}" "${log}" -u updatetester || rc=$?

@@ -83,6 +83,15 @@ verify_gnome_existing_user() { verify_impl_existing_user "$1" "$2" gnometester; 
 presetup_xfce_existing_user() { docker exec "$1" useradd -m -s /bin/bash xfcetester; }
 presetup_gnome_existing_user() { docker exec "$1" useradd -m -s /bin/bash gnometester; }
 
+presetup_open_rdp() {
+  docker exec "$1" bash -ec 'apt-get update -qq && apt-get install -y -qq ufw && ufw allow 3389/tcp'
+}
+
+verify_open_rule_rejected() {
+  assert_shell "existing open rule reported" "grep -q 'existing UFW rule' '$2'" || return 1
+  assert_shell "operator rule retained" "docker exec $1 ufw show added | grep -q '^ufw allow 3389/tcp'"
+}
+
 # --- Orchestration ---
 
 run_all_scenarios() {
@@ -95,6 +104,9 @@ run_all_scenarios() {
   info "add_gnome_xrdp.sh"
   sep
   run_gnome_scenarios
+
+  local -a prompts=("restrict RDP access${TAB}203.0.113.10")
+  run_heavy_scenario 11_OPEN_TO_RESTRICTED "${XFCE_SCRIPT}" 1 verify_open_rule_rejected presetup_open_rdp prompts
 }
 
 run_xfce_scenarios() {

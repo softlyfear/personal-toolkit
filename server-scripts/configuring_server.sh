@@ -3,7 +3,7 @@
 # configuring_server.sh — initial VPS hardening (Ubuntu, latest LTS)
 #
 # Usage:  bash configuring_server.sh [port] [--user NAME] [--password PASS | --password-file PATH]
-# Requires: root, interactive TTY (/dev/tty)
+# Requires: root, interactive TTY (/dev/tty), util-linux (flock, runuser)
 #
 # Execution order (main):
 #   steps 1–3 — system update, packages, unattended-upgrades, NTP
@@ -33,7 +33,6 @@ readonly SSHD_PRIVSEP_DIR="/run/sshd"
 readonly SSHD_DROPIN_FILE="${SSHD_DROPIN_DIR}/00-hardening.conf"
 
 readonly SSH_KEY_TYPE='ssh-ed25519|ecdsa-sha2-nistp(256|384|521)'
-readonly SSH_KEY_PATTERN_FILE="(^|[[:space:],\"])(${SSH_KEY_TYPE}) "
 
 # UFW keeps its rules and default policies in plain files; backing those up is the
 # only way to undo `ufw delete`, which has no inverse of its own.
@@ -109,7 +108,7 @@ readonly C_G='\033[32m' C_C='\033[36m' C_M='\033[35m' C_Y='\033[33m' C_BL='\033[
 
 sum_line() { echo -e "  ${C_G}✔${C_R}  $1"; }
 sum_item() { echo -e "  ${C_G}✔${C_R}  ${C_B}$1${C_R}${2:+ ${C_D}— $2${C_R}}"; }
-sum_cmd() { echo -e "      ${C_Y}$1${C_R}"; }
+sum_cmd() { printf '      %b%s%b\n' "${C_Y}" "$1" "${C_R}"; }
 sum_note() { echo -e "  ${C_Y}⚠${C_R}  $1"; }
 
 is_ipv4_address() {
@@ -446,18 +445,17 @@ save_user_credentials() {
   local user="$1"
   local pass="$2"
   local file="/root/.${user}-credentials"
-  local created=""
+  local created="" staged
 
   created="$(date -Is)"
-  (
-    umask 077
-    printf 'user=%s\npassword=%s\nssh_port=%s\ncreated=%s\n' \
-      "${user}" "${pass}" "${SSH_PORT}" "${created}" > "${file}"
-  ) || {
+  if ! staged="$(mktemp "${file}.XXXXXXXXXX")" \
+    || ! printf 'user=%s\npassword=%s\nssh_port=%s\ncreated=%s\n' \
+      "${user}" "${pass}" "${SSH_PORT}" "${created}" > "${staged}" \
+    || ! chmod 600 "${staged}" || ! mv -T "${staged}" "${file}"; then
+    [[ -z "${staged}" ]] || rm -f -- "${staged}"
     warn "Could not save credentials to ${file} — copy the password from the summary"
     return 0
-  }
-  chmod 600 "${file}"
+  fi
   CREDENTIALS_FILE="${file}"
 }
 
@@ -465,7 +463,7 @@ set_user_password() {
   local user="$1"
   local pass="$2"
 
-  printf '%s:%s' "${user}" "${pass}" | chpasswd || err "Failed to set password for ${user}"
+  printf '%s:%s\n' "${user}" "${pass}" | chpasswd || err "Failed to set password for ${user}"
   SSH_USER_PASSWORD="${pass}"
   save_user_credentials "${user}" "${pass}"
   # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
@@ -594,6 +592,8 @@ parse_cli_args() {
         ;;
       --password | -p)
         [[ $# -ge 2 ]] || err "--password requires a value"
+        [[ -n "$2" && "$2" != *$'\n'* && "$2" != *$'\r'* ]] \
+          || err "--password requires a non-empty single line"
         CLI_PRESET_PASSWORD="$2"
         CLI_PRESET_PASSWORD_FLAG="--password"
         warn "--password exposes the value via 'ps'/'/proc/<pid>/cmdline' while this script runs — prefer --password-file for automation"
@@ -602,8 +602,9 @@ parse_cli_args() {
       --password-file)
         [[ $# -ge 2 ]] || err "--password-file requires a path"
         [[ -f "$2" ]] || err "--password-file not found: $2"
-        # shellcheck disable=SC2312 # exit status of this substitution is intentionally unused here
-        [[ -z "$(find "$2" -perm -044 2> /dev/null)" ]] \
+        local password_mode
+        password_mode="$(stat -Lc '%a' -- "$2")" || err "Cannot inspect --password-file"
+        (((8#${password_mode} & 044) == 0)) \
           || warn "--password-file $2 is group/world-readable — recommended: chmod 600 $2"
         CLI_PRESET_PASSWORD="$(head -n1 -- "$2")"
         CLI_PRESET_PASSWORD="${CLI_PRESET_PASSWORD%$'\r'}"
@@ -614,9 +615,10 @@ parse_cli_args() {
       --confirm-window)
         [[ $# -ge 2 ]] || err "--confirm-window requires a value in minutes"
         [[ "$2" =~ ^[0-9]+$ ]] || err "Invalid --confirm-window: $2 (expected minutes)"
-        ((10#$2 >= MIN_CONFIRM_WINDOW_MIN && 10#$2 <= MAX_CONFIRM_WINDOW_MIN)) \
+        local minutes="${2#"${2%%[!0]*}"}"
+        ((${#minutes} <= ${#MAX_CONFIRM_WINDOW_MIN} && minutes >= MIN_CONFIRM_WINDOW_MIN && minutes <= MAX_CONFIRM_WINDOW_MIN)) \
           || err "--confirm-window must be between ${MIN_CONFIRM_WINDOW_MIN} and ${MAX_CONFIRM_WINDOW_MIN} minutes"
-        CONFIRM_WINDOW_MIN="$((10#$2))"
+        CONFIRM_WINDOW_MIN="${minutes}"
         shift 2
         ;;
       --help | -h)
@@ -753,7 +755,8 @@ load_ssh_pubkey() {
       err "File is a PRIVATE key: ${path} — use the .pub file or paste the public key line"
     fi
     local raw_key=""
-    raw_key="$(tr -d '\r\n' < "${path}")"
+    raw_key="$(< "${path}")"
+    [[ "${raw_key}" != *$'\n'* ]] || err "Expected exactly one public key in ${path}"
     key="$(sanitize_ssh_pubkey_line "${raw_key}")"
     tmp="$(mktemp)"
     printf '%s\n' "${key}" > "${tmp}"
@@ -876,7 +879,7 @@ restart_sshd_service() {
 }
 
 handle_ssh_socket() {
-  # Ubuntu 22.04+: ssh.socket listens on :22 alongside sshd_config — mask when using a custom port
+  # ssh.socket can listen on :22 alongside sshd_config — mask when using a custom port
   # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
   if ! unit_exists ssh.socket; then
     return 0
@@ -884,8 +887,8 @@ handle_ssh_socket() {
 
   if systemctl is-active --quiet ssh.socket || systemctl is-enabled --quiet ssh.socket; then
     warn "ssh.socket is active/enabled; disabling it to honor Port from sshd_config"
-    systemctl disable --now ssh.socket || err "Failed to disable ssh.socket"
     SSH_SOCKET_DISABLED=true
+    systemctl disable --now ssh.socket || err "Failed to disable ssh.socket"
   fi
 
   # Read into a variable rather than piping: `systemctl is-enabled` exits 1 for a masked
@@ -898,9 +901,8 @@ handle_ssh_socket() {
     return 0
   fi
 
-  if systemctl mask ssh.socket > /dev/null 2>&1; then
-    SSH_SOCKET_MASKED=true
-  fi
+  SSH_SOCKET_MASKED=true
+  systemctl mask ssh.socket > /dev/null 2>&1 || err "Failed to mask ssh.socket"
 }
 
 # =============================================================================
@@ -954,10 +956,12 @@ restore_autorevert_snapshot() {
   # SSH is already swapped. A later UFW copy failure must not skip the caller's
   # sshd restart — that restart is what makes the restored config reachable.
   if [[ -d "${stage}/ufw" ]]; then
-    mkdir -p "${ufw_dir}" && cp -a "${stage}/ufw/." "${ufw_dir}/" || true
+    mkdir -p "${ufw_dir}" || return 2
+    cp -a "${stage}/ufw/." "${ufw_dir}/" || return 2
   fi
   if [[ -f "${stage}/default/ufw" ]]; then
-    mkdir -p "$(dirname "${ufw_default}")" && cp -a "${stage}/default/ufw" "${ufw_default}" || true
+    mkdir -p "${ufw_default%/*}" || return 2
+    cp -a "${stage}/default/ufw" "${ufw_default}" || return 2
   fi
   [[ -s "${ssh_dir}/sshd_config" ]]
 }
@@ -978,28 +982,35 @@ set -euo pipefail
 logger -t hardening-autorevert "no confirmation within ${minutes}m — restoring pre-hardening SSH access" || true
 EOF
   printf '%s\n' "${fn_text}"
-  cat << EOF
-if ! restore_autorevert_snapshot "${AUTOREVERT_SNAPSHOT}"; then
-  logger -t hardening-autorevert "restore failed; current SSH config left in place" || true
+  printf 'snapshot=%q\n' "${AUTOREVERT_SNAPSHOT}"
+  cat << 'EOF'
+rc=0
+restore_autorevert_snapshot "${snapshot}" || rc=$?
+if ((rc == 1)); then
+  logger -t hardening-autorevert "SSH restore failed; recovery archive retained" || true
   exit 1
 fi
 # Same reasoning as rollback_on_failure: re-enable reloads the restored rules on a host
 # that had UFW running, and only a host that had it off gets it switched off.
-if grep -qs '^ENABLED=yes' /etc/ufw/ufw.conf; then
-  ufw --force enable > /dev/null 2>&1 || true
-else
-  ufw --force disable > /dev/null 2>&1 || true
+if ((rc == 0)); then
+  if grep -qs '^ENABLED=yes' /etc/ufw/ufw.conf; then
+    ufw --force enable || rc=1
+  elif grep -qs '^ENABLED=no' /etc/ufw/ufw.conf; then
+    ufw --force disable || rc=1
+  else
+    rc=1
+  fi
 fi
 systemctl unmask ssh.socket > /dev/null 2>&1 || true
 systemctl enable --now ssh.socket > /dev/null 2>&1 || true
-systemctl restart ssh.service > /dev/null 2>&1 || true
+systemctl restart ssh.service || rc=1
 systemctl stop fail2ban > /dev/null 2>&1 || true
 systemctl disable --now hardening-autorevert.timer > /dev/null 2>&1 || true
-# The snapshot holds this host's private SSH keys; drop it only after the restore
-# has visibly produced a usable /etc/ssh.
-if [[ -s /etc/ssh/sshd_config ]]; then
-  rm -f "${AUTOREVERT_SNAPSHOT}"
+if ((rc != 0)); then
+  logger -t hardening-autorevert "Incomplete SSH/UFW restore; recovery archive retained" || true
+  exit 1
 fi
+rm -f "${snapshot}"
 EOF
 }
 
@@ -1039,7 +1050,8 @@ install_lockout_autorevert() {
   [[ -d /etc/ufw ]] && snapshot_paths+=(ufw)
   [[ -f /etc/default/ufw ]] && snapshot_paths+=(default/ufw)
 
-  tar -C /etc -cf "${AUTOREVERT_SNAPSHOT}" "${snapshot_paths[@]}" \
+  ROLLBACK_AUTOREVERT_INSTALLED=true
+  (umask 077 && tar -C /etc -cf "${AUTOREVERT_SNAPSHOT}" "${snapshot_paths[@]}") \
     || err "Failed to snapshot SSH/UFW config for auto-revert"
   chmod 600 "${AUTOREVERT_SNAPSHOT}"
 
@@ -1081,7 +1093,6 @@ EOF
   systemctl daemon-reload
   systemctl enable --now hardening-autorevert.timer > /dev/null 2>&1 \
     || err "Failed to arm the auto-revert timer"
-  ROLLBACK_AUTOREVERT_INSTALLED=true
   ok "Auto-revert armed: SSH and the firewall are restored in ${minutes} min unless you run ${AUTOREVERT_CONFIRM}"
 }
 
@@ -1121,6 +1132,33 @@ rearm_lockout_autorevert() {
 # Rollback: revert critical changes on failure
 # =============================================================================
 
+# A failed copy can leave a truncated file. Only a completed backup may
+# become a rollback source; the caller sets mutation flags before writing.
+backup_for_rollback() {
+  local source="$1" destination="$1.bak_${ROLLBACK_ID}"
+  local -n saved_path="$2"
+  if ! cp -p -- "${source}" "${destination}"; then
+    rm -f -- "${destination}"
+    return 1
+  fi
+  # shellcheck disable=SC2034 # writes the caller's rollback variable through a nameref
+  saved_path="${destination}"
+}
+
+# An EXIT trap still runs under errexit. A failed restore must keep both the
+# original backup and the current file, and let the other rollback steps run.
+restore_rollback_file() {
+  local backup="$1" target="$2" staged
+  if staged="$(mktemp "${target}.restore.XXXXXXXXXX")" \
+    && cp -p -- "${backup}" "${staged}" && mv -T -- "${staged}" "${target}"; then
+    warn "Restored ${target} from backup"
+    return 0
+  fi
+  [[ -z "${staged}" ]] || rm -f -- "${staged}" || true
+  warn "Could not restore ${target}. Check backup: ${backup}"
+  return 1
+}
+
 # Keeps only the first firing: under set -E the trap runs again in every frame the error
 # unwinds through, and the innermost one is the one worth reporting. The failing command's
 # text is deliberately not recorded — set_user_password() would put a plaintext password
@@ -1149,6 +1187,7 @@ rollback_has_state() {
 
 rollback_on_failure() {
   local exit_code=$?
+  local access_restored=true
   [[ "${exit_code}" -eq 0 || "${SCRIPT_SUCCEEDED}" == "true" ]] && return 0
 
   sep
@@ -1169,49 +1208,56 @@ rollback_on_failure() {
   warn "Script failed (exit ${exit_code}). Rolling back critical changes..."
 
   if [[ -n "${ROLLBACK_SSHD_BACKUP}" ]]; then
-    if [[ "${ROLLBACK_SSHD_DROPIN_HAD_FILE}" == "true" && -f "${ROLLBACK_SSHD_DROPIN_BACKUP}" ]]; then
-      cp "${ROLLBACK_SSHD_DROPIN_BACKUP}" "${SSHD_DROPIN_FILE}"
-      warn "Restored ${SSHD_DROPIN_FILE} from backup"
-    elif [[ "${ROLLBACK_SSHD_DROPIN_HAD_FILE}" == "false" && -f "${SSHD_DROPIN_FILE}" ]]; then
-      rm -f "${SSHD_DROPIN_FILE}"
-      warn "Removed ${SSHD_DROPIN_FILE}"
+    # shellcheck disable=SC2310 # collect failed restores before deciding whether to reload SSH
+    if [[ "${ROLLBACK_SSHD_DROPIN_HAD_FILE}" == "true" ]]; then
+      restore_rollback_file "${ROLLBACK_SSHD_DROPIN_BACKUP}" "${SSHD_DROPIN_FILE}" || access_restored=false
+    elif [[ -f "${SSHD_DROPIN_FILE}" ]]; then
+      rm -f "${SSHD_DROPIN_FILE}" || access_restored=false
     fi
-    if [[ -n "${ROLLBACK_SSHD_LEGACY_DROPIN}" && -f "${ROLLBACK_SSHD_LEGACY_DROPIN}" ]]; then
-      cp "${ROLLBACK_SSHD_LEGACY_DROPIN}" "${SSHD_DROPIN_DIR}/99-hardening.conf"
-      warn "Restored ${SSHD_DROPIN_DIR}/99-hardening.conf"
+    if [[ -n "${ROLLBACK_SSHD_LEGACY_DROPIN}" ]]; then
+      # shellcheck disable=SC2310 # keep the backups and continue to UFW on failure
+      restore_rollback_file "${ROLLBACK_SSHD_LEGACY_DROPIN}" "${SSHD_DROPIN_DIR}/99-hardening.conf" || access_restored=false
     fi
-  fi
-
-  if [[ -n "${ROLLBACK_SSHD_BACKUP}" && -f "${ROLLBACK_SSHD_BACKUP}" ]]; then
-    cp "${ROLLBACK_SSHD_BACKUP}" "${SSHD_MAIN}"
-    warn "Restored ${SSHD_MAIN} from backup"
+    # shellcheck disable=SC2310 # keep the backups and continue to UFW on failure
+    restore_rollback_file "${ROLLBACK_SSHD_BACKUP}" "${SSHD_MAIN}" || access_restored=false
     # A missing /run/sshd fails this test too, which would leave the restored config
     # written but never loaded — the one thing this rollback exists to prevent.
     # shellcheck disable=SC2310 # best effort: sshd -t below is what actually gates the restart
     ensure_sshd_privsep_dir > /dev/null 2>&1 || true
-    if sshd -t > /dev/null 2>&1; then
+    if [[ "${access_restored}" == true ]] && sshd -t > /dev/null 2>&1; then
       # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
       if unit_exists ssh.service; then
-        systemctl restart ssh.service > /dev/null 2>&1 || true
+        systemctl restart ssh.service || access_restored=false
       elif unit_exists sshd.service; then
-        systemctl restart sshd.service > /dev/null 2>&1 || true
+        systemctl restart sshd.service || access_restored=false
+      else
+        access_restored=false
       fi
+    else
+      access_restored=false
     fi
   fi
   # Consumed above; leaving these behind would pile up sshd_config.bak_* on every
   # failed+rolled-back run, same class of bug as the UFW backup (see discard_ufw_backup).
-  discard_sshd_backup
+  if [[ "${access_restored}" == true ]]; then
+    discard_sshd_backup
+  else
+    warn "Could not reload the restored SSH configuration. Keeping the SSH backups."
+  fi
 
   if [[ "${SSH_SOCKET_MASKED}" == "true" || "${SSH_SOCKET_DISABLED}" == "true" ]]; then
-    systemctl unmask ssh.socket > /dev/null 2>&1 || true
-    if [[ "${SSH_SOCKET_DISABLED}" == "true" ]]; then
-      systemctl enable ssh.socket > /dev/null 2>&1 || true
+    if ! systemctl unmask ssh.socket; then
+      access_restored=false
+      warn "Could not unmask ssh.socket"
+    elif [[ "${SSH_SOCKET_DISABLED}" == "true" ]] && ! systemctl enable ssh.socket; then
+      access_restored=false
+      warn "Could not re-enable ssh.socket; leaving the SSH service enabled"
+    elif [[ "${SSH_SOCKET_DISABLED}" == "true" ]]; then
       warn "Re-enabled ssh.socket"
       # Only safe once ssh.socket is enabled again to take over at boot: the running
       # ssh.service is deliberately left up so this rollback cannot drop the operator.
       if [[ "${ROLLBACK_SSH_SERVICE_WAS_ENABLED}" == "disabled" && -n "${ROLLBACK_SSH_SERVICE_UNIT}" ]]; then
-        systemctl disable "${ROLLBACK_SSH_SERVICE_UNIT}" > /dev/null 2>&1 || true
-        warn "Restored ${ROLLBACK_SSH_SERVICE_UNIT} to disabled (socket-activated as before)"
+        systemctl disable "${ROLLBACK_SSH_SERVICE_UNIT}" || warn "Could not restore SSH service enablement"
       fi
     else
       warn "Unmasked ssh.socket"
@@ -1219,69 +1265,71 @@ rollback_on_failure() {
   fi
 
   if [[ "${ROLLBACK_FAIL2BAN_TOUCHED}" == "true" ]]; then
-    if [[ -n "${ROLLBACK_FAIL2BAN_BACKUP}" && -f "${ROLLBACK_FAIL2BAN_BACKUP}" ]]; then
-      cp "${ROLLBACK_FAIL2BAN_BACKUP}" /etc/fail2ban/jail.local
-      systemctl restart fail2ban > /dev/null 2>&1 || true
-      warn "Restored /etc/fail2ban/jail.local from backup"
+    if [[ -n "${ROLLBACK_FAIL2BAN_BACKUP}" ]]; then
+      # shellcheck disable=SC2310 # retain the backup if copying fails
+      if restore_rollback_file "${ROLLBACK_FAIL2BAN_BACKUP}" /etc/fail2ban/jail.local; then
+        rm -f "${ROLLBACK_FAIL2BAN_BACKUP}" || warn "Could not remove Fail2Ban backup"
+        systemctl restart fail2ban || warn "Failed to restart Fail2Ban"
+      fi
     elif [[ "${ROLLBACK_FAIL2BAN_HAD_FILE}" == "false" && -f /etc/fail2ban/jail.local ]]; then
-      rm -f /etc/fail2ban/jail.local
-      systemctl restart fail2ban > /dev/null 2>&1 || true
-      warn "Removed newly created /etc/fail2ban/jail.local"
+      rm -f /etc/fail2ban/jail.local || warn "Could not remove /etc/fail2ban/jail.local"
+      systemctl restart fail2ban || warn "Failed to restart Fail2Ban"
     fi
-    # Same reasoning as discard_sshd_backup: only this rollback reads it.
-    [[ -n "${ROLLBACK_FAIL2BAN_BACKUP}" ]] && rm -f "${ROLLBACK_FAIL2BAN_BACKUP}"
   fi
 
   local sudoers_file="/etc/sudoers.d/${SSH_USER:-}"
-  if [[ -n "${ROLLBACK_SUDOERS_BACKUP}" && -f "${ROLLBACK_SUDOERS_BACKUP}" ]]; then
-    cp "${ROLLBACK_SUDOERS_BACKUP}" "${sudoers_file}"
-    warn "Restored ${sudoers_file} from backup"
+  if [[ -n "${ROLLBACK_SUDOERS_BACKUP}" ]]; then
+    # shellcheck disable=SC2310 # retain the backup if copying fails
+    if restore_rollback_file "${ROLLBACK_SUDOERS_BACKUP}" "${sudoers_file}"; then
+      rm -f "${ROLLBACK_SUDOERS_BACKUP}" || warn "Could not remove sudoers backup"
+    fi
   elif [[ "${ROLLBACK_SUDOERS_CREATED}" == "true" && -f "${sudoers_file}" ]]; then
-    rm -f "${sudoers_file}"
-    warn "Removed ${sudoers_file}"
+    rm -f "${sudoers_file}" || warn "Could not remove ${sudoers_file}"
   fi
-  # Same reasoning as discard_sshd_backup: only this rollback reads it.
-  [[ -n "${ROLLBACK_SUDOERS_BACKUP}" ]] && rm -f "${ROLLBACK_SUDOERS_BACKUP}"
 
-  if [[ -n "${ROLLBACK_SYSCTL_UNIT_BACKUP}" && -f "${ROLLBACK_SYSCTL_UNIT_BACKUP}" ]]; then
-    cp -p "${ROLLBACK_SYSCTL_UNIT_BACKUP}" /etc/systemd/system/sysctl-hardening.service
-    rm -f "${ROLLBACK_SYSCTL_UNIT_BACKUP}"
-    systemctl daemon-reload > /dev/null 2>&1 || true
-    warn "Restored sysctl-hardening.service"
+  if [[ -n "${ROLLBACK_SYSCTL_UNIT_BACKUP}" ]]; then
+    # shellcheck disable=SC2310 # retain the backup if copying fails
+    if restore_rollback_file "${ROLLBACK_SYSCTL_UNIT_BACKUP}" /etc/systemd/system/sysctl-hardening.service; then
+      rm -f "${ROLLBACK_SYSCTL_UNIT_BACKUP}" || warn "Could not remove sysctl unit backup"
+      systemctl daemon-reload > /dev/null 2>&1 || true
+    fi
   elif [[ "${ROLLBACK_SYSCTL_UNIT_CREATED}" == "true" ]]; then
     systemctl disable sysctl-hardening.service > /dev/null 2>&1 || true
-    rm -f /etc/systemd/system/sysctl-hardening.service
+    rm -f /etc/systemd/system/sysctl-hardening.service || warn "Could not remove sysctl-hardening.service"
     systemctl daemon-reload > /dev/null 2>&1 || true
-    warn "Removed sysctl-hardening.service"
   fi
 
   if [[ "${ROLLBACK_GAI_MODIFIED}" == "true" ]]; then
     if [[ -n "${ROLLBACK_GAI_BACKUP}" ]]; then
-      cp -p "${ROLLBACK_GAI_BACKUP}" /etc/gai.conf
-      rm -f "${ROLLBACK_GAI_BACKUP}"
+      # shellcheck disable=SC2310 # retain the backup if copying fails
+      if restore_rollback_file "${ROLLBACK_GAI_BACKUP}" /etc/gai.conf; then
+        rm -f "${ROLLBACK_GAI_BACKUP}" || warn "Could not remove address policy backup"
+      fi
     else
-      rm -f /etc/gai.conf
+      rm -f /etc/gai.conf || warn "Could not remove /etc/gai.conf"
     fi
-    warn "Restored previous address selection policy"
   fi
 
   if [[ "${ROLLBACK_UFW_MODIFIED}" == "true" ]]; then
-    restore_ufw_config
-    if [[ "${ROLLBACK_UFW_WAS_ACTIVE}" == "true" ]]; then
-      # Re-enable rather than reload: it reloads an active firewall and restores an
-      # enabled-but-stopped one, so it is correct either way.
-      ufw --force enable > /dev/null 2>&1 || true
-      warn "Restored previous UFW rules and default policies"
+    local action=disable
+    [[ "${ROLLBACK_UFW_WAS_ACTIVE}" == "true" ]] && action=enable
+    # shellcheck disable=SC2310 # keep the backup if copying or activation failed
+    if restore_ufw_config && ufw --force "${action}" > /dev/null 2>&1; then
+      discard_ufw_backup
+      warn "Restored previous UFW rules and default policies (ufw ${action})"
     else
-      ufw --force disable > /dev/null 2>&1 || true
-      warn "UFW disabled and rules restored (was inactive before script)"
+      access_restored=false
+      warn "UFW rollback failed. Recovery files: ${ROLLBACK_UFW_BACKUP_DIR}"
     fi
-    discard_ufw_backup
   fi
 
   if [[ "${ROLLBACK_AUTOREVERT_INSTALLED}" == "true" ]]; then
-    remove_lockout_autorevert
-    warn "Disarmed the auto-revert timer (the script already rolled itself back)"
+    if [[ "${access_restored}" == true ]]; then
+      remove_lockout_autorevert
+      warn "Disarmed the auto-revert timer (the script already rolled itself back)"
+    else
+      warn "SSH/UFW rollback incomplete. Leaving auto-revert armed."
+    fi
   fi
 
   # The account itself is never removed: deleting an operator's own user on an error path
@@ -1367,14 +1415,14 @@ clear_history_file_for_user() {
   local hist_file=""
   local user_home=""
 
-  user_home="$(getent passwd "${user}" | cut -d: -f6)"
-  [[ -n "${user_home}" ]] || return 0
+  user_home="$(getent passwd "${user}" | cut -d: -f6)" || return 0
+  [[ "${user_home}" == /* ]] || return 0
   hist_file="${user_home}/.bash_history"
 
-  if [[ -f "${hist_file}" ]]; then
-    : > "${hist_file}"
-    chown "${user}:${user}" "${hist_file}" 2> /dev/null || true
-    chmod 600 "${hist_file}" 2> /dev/null || true
+  if [[ -f "${hist_file}" && ! -L "${hist_file}" ]]; then
+    # Replace the directory entry as its owner, never truncate a link target as root.
+    runuser -u "${user}" -- install -m 600 -T /dev/null "${hist_file}" \
+      || warn "Could not clear shell history for ${user}"
   fi
 }
 
@@ -1398,6 +1446,7 @@ ensure_sudo_user() {
   if id "${SSH_USER}" &> /dev/null; then
     local existing_uid=""
     existing_uid="$(id -u "${SSH_USER}")"
+    ((existing_uid != 0 && existing_uid != 65534)) || err "Refusing reserved account ${SSH_USER} (uid=${existing_uid})"
     if ((existing_uid < 1000)); then
       warn "'${SSH_USER}' already exists as a SYSTEM account (uid=${existing_uid}) — granting sudo/SSH access to it is unusual"
       local confirm_system_user=true
@@ -1441,8 +1490,7 @@ configure_sudo_access() {
   if [[ "${1:-}" == "password" ]]; then
     # Password-only SSH: remove NOPASSWD from previous runs
     if [[ -f "${sudoers_file}" ]]; then
-      ROLLBACK_SUDOERS_BACKUP="${sudoers_file}.bak_${ROLLBACK_ID}"
-      cp "${sudoers_file}" "${ROLLBACK_SUDOERS_BACKUP}"
+      backup_for_rollback "${sudoers_file}" ROLLBACK_SUDOERS_BACKUP
       rm -f "${sudoers_file}"
       ok "Removed NOPASSWD for ${SSH_USER} (password-only SSH mode)"
     fi
@@ -1454,14 +1502,13 @@ configure_sudo_access() {
   prompt_yes_no USE_NOPASSWD_SUDO "Enable passwordless sudo (NOPASSWD)? (less secure; default: no — sudo requires password)" false
 
   if [[ -f "${sudoers_file}" ]]; then
-    ROLLBACK_SUDOERS_BACKUP="${sudoers_file}.bak_${ROLLBACK_ID}"
-    cp "${sudoers_file}" "${ROLLBACK_SUDOERS_BACKUP}"
+    backup_for_rollback "${sudoers_file}" ROLLBACK_SUDOERS_BACKUP
   fi
 
   if [[ "${USE_NOPASSWD_SUDO}" == "true" ]]; then
+    ROLLBACK_SUDOERS_CREATED=true
     echo "${SSH_USER} ALL=(ALL) NOPASSWD:ALL" > "${sudoers_file}"
     chmod 440 "${sudoers_file}"
-    ROLLBACK_SUDOERS_CREATED=true
     visudo -cf "${sudoers_file}" || err "Invalid sudoers entry for ${SSH_USER}"
     ok "Passwordless sudo configured for ${SSH_USER} (NOPASSWD)"
     # NOPASSWD needs no password, but an explicitly supplied one must not be dropped on the
@@ -1479,34 +1526,40 @@ configure_sudo_access() {
   fi
 }
 
-remove_legacy_rsa_keys() {
-  local ak="${SSH_USER_HOME}/.ssh/authorized_keys"
-  local tmp_file=""
-
-  if [[ ! -f "${ak}" ]] || ! grep -qE '(^|[[:space:]]*)ssh-rsa ' "${ak}"; then
-    return 0
-  fi
-
-  warn "Removing legacy ssh-rsa keys from ${ak} (rsa is disabled)"
-  tmp_file="$(mktemp)"
-  chmod 600 "${tmp_file}"
-  grep -vE '(^|[[:space:]]*)ssh-rsa ' "${ak}" > "${tmp_file}" || true
-  if [[ ! -s "${tmp_file}" ]]; then
-    rm -f "${tmp_file}"
-    err "No non-RSA keys remain in ${ak} after removing ssh-rsa"
-  fi
-  mv "${tmp_file}" "${ak}"
-  chmod 600 "${ak}"
-  chown "${SSH_USER}:${SSH_USER}" "${ak}"
+# The first field can be an options list with quoted spaces. Do not silently
+# turn a restricted key into an unrestricted one by appending a second copy.
+merge_authorized_keys() {
+  NEW_KEY="$1" awk '
+    BEGIN { split(ENVIRON["NEW_KEY"], key) }
+    /^[[:space:]]*(#|$)/ { print; next }
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      options = 0
+      if ($1 !~ /^(ssh-|ecdsa-|sk-)/)
+        options = sub(/^([^"[:space:]]|"([^"\\]|\\.)*")+[[:space:]]+/, "", line)
+      split(line, fields)
+      if (fields[1] == "ssh-rsa") { removed++; next }
+      if (fields[1] == key[1] && fields[2] == key[2]) {
+        if (options) restricted = 1
+        else found = 1
+      }
+      print
+    }
+    END {
+      if (removed) print "Removing legacy ssh-rsa keys" > "/dev/stderr"
+      if (!found && restricted) {
+        print "Supplied SSH key already has options; review authorized_keys or supply a different key" > "/dev/stderr"
+        exit 1
+      }
+      if (!found) print ENVIRON["NEW_KEY"]
+    }'
 }
 
 setup_ssh_authorized_key() {
   local ak="${SSH_USER_HOME}/.ssh/authorized_keys"
-  local sshkey="" sshkey_input=""
-
-  mkdir -p "${SSH_USER_HOME}/.ssh"
-  chmod 700 "${SSH_USER_HOME}/.ssh"
-  chown "${SSH_USER}:${SSH_USER}" "${SSH_USER_HOME}/.ssh"
+  local sshkey="" sshkey_input="" staged
+  local -a as_user=(runuser -u "${SSH_USER}" --)
 
   echo ""
   info "Paste your SSH PUBLIC KEY (one line starting with ssh-ed25519 AAAA...):"
@@ -1517,17 +1570,28 @@ setup_ssh_authorized_key() {
   sshkey="$(load_ssh_pubkey "${sshkey_input}")"
   validate_ssh_pubkey "${sshkey}"
 
-  touch "${ak}"
-  if grep -qF "${sshkey}" "${ak}"; then
-    warn "Key already exists in ${ak}"
-  else
-    echo "${sshkey}" >> "${ak}"
-    ok "SSH key added for ${SSH_USER}"
+  # Files in a user-controlled home must never be written or chowned as root.
+  [[ ! -L "${ak%/*}" && ! -L "${ak}" ]] || err "Refusing symlinked SSH files"
+  "${as_user[@]}" mkdir -p -m 700 "${ak%/*}"
+  "${as_user[@]}" chmod 700 "${ak%/*}"
+  local input=/dev/null
+  if [[ -e "${ak}" ]]; then
+    [[ -f "${ak}" ]] || err "Expected a regular file at ${ak}"
+    input="${ak}"
   fi
-
-  chmod 600 "${ak}"
-  chown "${SSH_USER}:${SSH_USER}" "${ak}"
-  remove_legacy_rsa_keys
+  staged="$("${as_user[@]}" mktemp "${ak}.XXXXXXXXXX")"
+  # shellcheck disable=SC2310 # pipefail protects the original on read, merge or write failure
+  if ! "${as_user[@]}" cat "${input}" | merge_authorized_keys "${sshkey}" | "${as_user[@]}" tee "${staged}" > /dev/null \
+    || ! "${as_user[@]}" mv -T "${staged}" "${ak}"; then
+    "${as_user[@]}" rm -f "${staged}"
+    err "Could not safely update ${ak}"
+  fi
+  local kind blob _
+  IFS=' ' read -r kind blob _ <<< "${sshkey}"
+  # shellcheck disable=SC2016 # awk field references, not shell arguments
+  "${as_user[@]}" awk -v kind="${kind}" -v blob="${blob}" \
+    '$1 == kind && $2 == blob { found = 1 } END { exit !found }' "${ak}" \
+    || err "Supplied SSH key missing from ${ak}"
 }
 
 verify_ssh_authorized_key() {
@@ -1536,7 +1600,7 @@ verify_ssh_authorized_key() {
   info "Verifying SSH key for ${SSH_USER} before disabling root login..."
   [[ -f "${ak}" ]] || err "authorized_keys missing for ${SSH_USER}"
   [[ -s "${ak}" ]] || err "authorized_keys is empty for ${SSH_USER}"
-  grep -qE "${SSH_KEY_PATTERN_FILE}" "${ak}" || err "No valid public key in ${ak} (ed25519/ecdsa required)"
+  grep -qE "^[[:space:]]*(${SSH_KEY_TYPE})[[:space:]]+" "${ak}" || err "No valid public key in ${ak} (ed25519/ecdsa required)"
   # shellcheck disable=SC2312 # exit status of this substitution is intentionally unused here
   [[ "$(stat -c '%a' "${SSH_USER_HOME}/.ssh")" == "700" ]] \
     || err ".ssh permissions incorrect for ${SSH_USER}"
@@ -1544,10 +1608,10 @@ verify_ssh_authorized_key() {
   [[ "$(stat -c '%a' "${ak}")" == "600" ]] \
     || err "authorized_keys permissions incorrect for ${SSH_USER}"
   # shellcheck disable=SC2312 # exit status of this substitution is intentionally unused here
-  [[ "$(stat -c '%U:%G' "${SSH_USER_HOME}/.ssh")" == "${SSH_USER}:${SSH_USER}" ]] \
+  [[ "$(stat -c '%U' "${SSH_USER_HOME}/.ssh")" == "${SSH_USER}" ]] \
     || err ".ssh ownership incorrect for ${SSH_USER}"
   # shellcheck disable=SC2312 # exit status of this substitution is intentionally unused here
-  [[ "$(stat -c '%U:%G' "${ak}")" == "${SSH_USER}:${SSH_USER}" ]] \
+  [[ "$(stat -c '%U' "${ak}")" == "${SSH_USER}" ]] \
     || err "authorized_keys ownership incorrect for ${SSH_USER}"
   ok "SSH key verified for ${SSH_USER} (safe to disable root login)"
 }
@@ -1557,14 +1621,11 @@ verify_ssh_authorized_key() {
 # =============================================================================
 
 backup_sshd_config() {
-  ROLLBACK_SSHD_BACKUP="${SSHD_MAIN}.bak_${ROLLBACK_ID}"
-  cp "${SSHD_MAIN}" "${ROLLBACK_SSHD_BACKUP}"
   mkdir -p "${SSHD_DROPIN_DIR}"
 
   if [[ -f "${SSHD_DROPIN_FILE}" ]]; then
     ROLLBACK_SSHD_DROPIN_HAD_FILE=true
-    ROLLBACK_SSHD_DROPIN_BACKUP="${SSHD_DROPIN_FILE}.bak_${ROLLBACK_ID}"
-    cp "${SSHD_DROPIN_FILE}" "${ROLLBACK_SSHD_DROPIN_BACKUP}"
+    backup_for_rollback "${SSHD_DROPIN_FILE}" ROLLBACK_SSHD_DROPIN_BACKUP
   fi
 
   # Older releases wrote 99-hardening.conf. apply_sshd_hardening deletes it; a
@@ -1572,9 +1633,10 @@ backup_sshd_config() {
   # one is rolled back.
   local legacy="${SSHD_DROPIN_DIR}/99-hardening.conf"
   if [[ -f "${legacy}" ]]; then
-    ROLLBACK_SSHD_LEGACY_DROPIN="${legacy}.bak_${ROLLBACK_ID}"
-    cp "${legacy}" "${ROLLBACK_SSHD_LEGACY_DROPIN}"
+    backup_for_rollback "${legacy}" ROLLBACK_SSHD_LEGACY_DROPIN
   fi
+  # This is the flag that arms rollback for the entire SSH configuration.
+  backup_for_rollback "${SSHD_MAIN}" ROLLBACK_SSHD_BACKUP
 }
 
 # Same reasoning as discard_ufw_backup: only the rollback reads these, so on success they
@@ -1800,12 +1862,11 @@ enable_time_sync() {
 }
 
 backup_fail2ban_config() {
-  ROLLBACK_FAIL2BAN_TOUCHED=true
   if [[ -f /etc/fail2ban/jail.local ]]; then
     ROLLBACK_FAIL2BAN_HAD_FILE=true
-    ROLLBACK_FAIL2BAN_BACKUP="/etc/fail2ban/jail.local.bak_${ROLLBACK_ID}"
-    cp /etc/fail2ban/jail.local "${ROLLBACK_FAIL2BAN_BACKUP}"
+    backup_for_rollback /etc/fail2ban/jail.local ROLLBACK_FAIL2BAN_BACKUP
   fi
+  ROLLBACK_FAIL2BAN_TOUCHED=true
 }
 
 # Same reasoning as discard_ufw_backup: only the rollback reads it, so on success it is
@@ -1940,7 +2001,7 @@ backup_ufw_config() {
   mkdir -p "${ROLLBACK_UFW_BACKUP_DIR}"
   chmod 700 "${ROLLBACK_UFW_BACKUP_DIR}"
   for file in "${UFW_STATE_FILES[@]}"; do
-    [[ -f "${file}" ]] || continue
+    [[ -f "${file}" ]] || err "Cannot back up missing UFW state file: ${file}"
     cp -p "${file}" "${ROLLBACK_UFW_BACKUP_DIR}/${file//\//_}"
   done
 }
@@ -1956,10 +2017,11 @@ discard_ufw_backup() {
 restore_ufw_config() {
   local file="" saved=""
 
-  [[ -n "${ROLLBACK_UFW_BACKUP_DIR}" && -d "${ROLLBACK_UFW_BACKUP_DIR}" ]] || return 0
+  [[ -n "${ROLLBACK_UFW_BACKUP_DIR}" && -d "${ROLLBACK_UFW_BACKUP_DIR}" ]] || return 1
   for file in "${UFW_STATE_FILES[@]}"; do
     saved="${ROLLBACK_UFW_BACKUP_DIR}/${file//\//_}"
-    [[ -f "${saved}" ]] && cp -p "${saved}" "${file}"
+    # shellcheck disable=SC2310 # never reload UFW from a partially restored ruleset
+    restore_rollback_file "${saved}" "${file}" || return 1
   done
   return 0
 }
@@ -1969,8 +2031,10 @@ ufw_limit_rule_present() {
   local rules=""
 
   rules="$(ufw status numbered 2> /dev/null)" || return 1
-  grep -qE "^[[:space:]]*\[[[:space:]]*[0-9]+\][[:space:]]+${port_rule}[[:space:]]+LIMIT" <<< "${rules}" \
-    && grep -qE "^[[:space:]]*\[[[:space:]]*[0-9]+\][[:space:]]+${port_rule}[[:space:]]+\(v6\)[[:space:]]+LIMIT" <<< "${rules}"
+  local prefix="^[[:space:]]*\[[[:space:]]*[0-9]+\][[:space:]]+${port_rule}[[:space:]]+"
+  local incoming='LIMIT[[:space:]]+IN[[:space:]]+Anywhere'
+  grep -qE "${prefix}${incoming}([[:space:]]|$)" <<< "${rules}" \
+    && grep -qE "${prefix}\(v6\)[[:space:]]+${incoming}[[:space:]]+\(v6\)([[:space:]]|$)" <<< "${rules}"
 }
 
 # Returns 2 for "already there" so the caller can still tell a real `ufw limit` failure
@@ -2015,8 +2079,7 @@ configure_ipv6_preference() {
   local original=/dev/null policy="" addresses="" routes=""
   if [[ -f /etc/gai.conf ]]; then
     original=/etc/gai.conf
-    ROLLBACK_GAI_BACKUP="/etc/gai.conf.bak_${ROLLBACK_ID}"
-    cp -p /etc/gai.conf "${ROLLBACK_GAI_BACKUP}"
+    backup_for_rollback /etc/gai.conf ROLLBACK_GAI_BACKUP
   fi
   policy="$(render_ipv6_preference "${original}")"
   ROLLBACK_GAI_MODIFIED=true
@@ -2038,8 +2101,7 @@ install_sysctl_reapply_unit() {
   # Flag before the write. On a re-run the unit already exists; deleting it in
   # rollback would drop the previous run's reboot persistence.
   if [[ -f "${unit}" ]]; then
-    ROLLBACK_SYSCTL_UNIT_BACKUP="${unit}.bak_${ROLLBACK_ID}"
-    cp -p "${unit}" "${ROLLBACK_SYSCTL_UNIT_BACKUP}"
+    backup_for_rollback "${unit}" ROLLBACK_SYSCTL_UNIT_BACKUP
   else
     ROLLBACK_SYSCTL_UNIT_CREATED=true
   fi
@@ -2125,7 +2187,15 @@ main() {
 
   require_ubuntu
 
+  # UFW and systemd status checks below parse English output.
+  export LC_ALL=C.UTF-8
   parse_cli_args "$@"
+  # Serialize the snapshot check, config writes and EXIT rollback as one operation.
+  exec 9> /run/configuring-server.lock
+  flock -n 9 || err "Cannot acquire the hardening lock; check for another running instance"
+  if [[ -e "${AUTOREVERT_TIMER}" || -e "${AUTOREVERT_SNAPSHOT}" ]]; then
+    err "A previous auto-revert is pending or left a recovery snapshot. Check SSH access and resolve it before re-running hardening."
+  fi
   verify_ssh_port_available "${SSH_PORT}"
 
   export DEBIAN_FRONTEND=noninteractive
@@ -2193,9 +2263,13 @@ EOF
   # --- Step 5: UFW ---
   sep
   info "Configuring UFW firewall..."
-  if ufw status 2> /dev/null | grep -q "Status: active"; then
-    ROLLBACK_UFW_WAS_ACTIVE=true
-  fi
+  local ufw_status
+  ufw_status="$(ufw status)" || err "Cannot determine the previous UFW state"
+  case "${ufw_status%%$'\n'*}" in
+    "Status: active") ROLLBACK_UFW_WAS_ACTIVE=true ;;
+    "Status: inactive") ROLLBACK_UFW_WAS_ACTIVE=false ;;
+    *) err "Unrecognized UFW state; cannot guarantee rollback" ;;
+  esac
 
   # Flag and backup both precede the first mutation: `ufw delete` has no inverse,
   # and a failure anywhere below must still hit the UFW branch of the rollback.

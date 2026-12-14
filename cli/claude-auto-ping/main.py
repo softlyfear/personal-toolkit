@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Ping Claude Code once per scheduled slot (MSK) — each message opens a new 5-hour session window."""
+"""Ping Claude Code once per scheduled slot (MSK)."""
 
 import argparse
 import logging
 import os
+import stat
 import subprocess
 import tempfile
 import time
@@ -38,18 +39,26 @@ class AuthError(Exception):
 def claude_env(token_path: Path) -> dict[str, str]:
     """Environment for claude: the token goes through env, never argv (visible in ps)."""
     env = os.environ.copy()
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        env.pop(key, None)
     try:
         mode = token_path.stat().st_mode
     except FileNotFoundError:
         return env
+    except OSError as exc:
+        raise AuthError(f"cannot inspect {token_path}: {exc}") from exc
+    if not stat.S_ISREG(mode):
+        raise AuthError(f"{token_path} is not a regular file")
     if mode & 0o077:
         raise AuthError(f"{token_path} is readable by others — chmod 600 it")
     try:
         token = token_path.read_text(encoding="utf-8").strip()
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise AuthError(f"cannot read {token_path}: {exc}") from exc
     if not token:
         raise AuthError(f"{token_path} is empty")
+    if "\0" in token or any(char.isspace() for char in token):
+        raise AuthError(f"{token_path} must contain one token")
     env["CLAUDE_CODE_OAUTH_TOKEN"] = token
     return env
 
@@ -100,65 +109,59 @@ def setup_logging() -> None:
 
 
 def ping(claude: str, model: str, token_path: Path) -> bool:
-    """Send one message in a fresh Claude Code session; True = session window opened.
+    """Send one message in a fresh Claude Code session; True = a reply arrived.
     Raises AuthError when the login itself is dead."""
     # Read per ping: a renewed token file takes effect without restarting the unit
     env = claude_env(token_path)
     started = time.monotonic()
     try:
-        proc = subprocess.run(
-            [
-                claude,
-                "-p",
-                MESSAGE,
-                "--model",
-                model,
-                # Any reply opens the window; without these a ping loads ~30k tokens of
-                # Claude Code prompt, tools, MCP and settings against the limit it guards
-                "--system-prompt",
-                "Reply with one word.",
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--disable-slash-commands",
-                "--setting-sources",
-                "project",
-                # ping sessions are not saved to ~/.claude and don't pile up
-                "--no-session-persistence",
-            ],
-            cwd=tempfile.gettempdir(),
-            env=env,
-            # an open stdin from a terminal makes claude -p wait 3s for piped input
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=TIMEOUT_S,
-            check=False,
-        )
-    except FileNotFoundError:
-        log.error("claude binary not found: %s", claude)
+        with tempfile.TemporaryDirectory(prefix="claude-auto-ping-") as cwd:
+            proc = subprocess.run(
+                [
+                    claude,
+                    "-p",
+                    MESSAGE,
+                    "--model",
+                    model,
+                    # Without these a ping loads ~30k tokens of
+                    # Claude Code prompt, tools, MCP and settings against the limit it guards
+                    "--system-prompt",
+                    "Reply with one word.",
+                    "--tools",
+                    "",
+                    "--strict-mcp-config",
+                    "--disable-slash-commands",
+                    "--setting-sources",
+                    "project",
+                    # ping sessions are not saved to ~/.claude and don't pile up
+                    "--no-session-persistence",
+                ],
+                cwd=cwd,
+                env=env,
+                # an open stdin from a terminal makes claude -p wait 3s for piped input
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=TIMEOUT_S,
+                check=False,
+            )
+    except OSError as exc:
+        log.error("cannot run claude: %s", exc)
         return False
     except subprocess.TimeoutExpired:
         log.error("no reply within %ss", TIMEOUT_S)
         return False
     took = time.monotonic() - started
-    if proc.returncode != 0:
+    if proc.returncode != 0 or not proc.stdout.strip():
         # claude -p reports a refusal (bad model, usage limit, no login) on stdout, not stderr
         reason = " ".join((proc.stdout + " " + proc.stderr).split())
-        # Match the marker before truncating the log line: a refusal past the first
-        # 300 characters would otherwise be retried as a transient failure.
+        # Inspect the full diagnostic without writing it to the journal.
         if any(marker.casefold() in reason.casefold() for marker in AUTH_FAILURES):
             raise AuthError("claude rejected the login")
-        log.error(
-            "exit %s after %.1fs · %s",
-            proc.returncode,
-            took,
-            reason[:300] or "no output",
-        )
+        log.error("no successful reply (exit %s) after %.1fs", proc.returncode, took)
         return False
-    log.info(
-        "window opened in %.1fs · reply: %s", took, " ".join(proc.stdout.split())[:120]
-    )
+    log.info("ping sent in %.1fs", took)
     return True
 
 

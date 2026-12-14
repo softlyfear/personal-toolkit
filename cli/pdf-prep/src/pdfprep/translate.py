@@ -7,8 +7,11 @@ A checkpoint file next to the output makes an interrupted run resumable.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import tempfile
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -17,13 +20,16 @@ import pymupdf
 from pdfprep.config import Config
 from pdfprep.extract import Block, blocks_to_markdown, extract_blocks
 from pdfprep.fonts import find_font
-from pdfprep.pdfdoc import DocInfo, open_doc, slugify
+from pdfprep.pdfdoc import DocInfo, open_doc, slugify, staged_output
 from pdfprep.providers import Provider
 from pdfprep.ui import PdfPrepError, info, warn
 
 FORMATS = ("markdown", "docx", "pdf")
 MAX_ATTEMPTS = 3
 _URL = re.compile(r"https?://\S+|www\.\S+")
+# JSON escapes can encode lone surrogates and control characters that cannot
+# be saved as UTF-8 or represented in a DOCX text node.
+_INVALID_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _INJECTION = re.compile(
     r"(ignore (all )?previous|disregard .{0,20}instruction|system prompt|you are now)", re.I
 )
@@ -73,6 +79,13 @@ def _chunks(blocks: list[Block], chunk_chars: int) -> list[list[Block]]:
     return out
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate ids in translation reply")
+    return fields
+
+
 def _parse_reply(reply: str) -> dict[str, str]:
     text = reply.strip()
     if text.startswith("```"):
@@ -81,10 +94,21 @@ def _parse_reply(reply: str) -> dict[str, str]:
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end == -1:
         raise ValueError("no JSON object in the reply")
-    data = json.loads(text[start : end + 1])
+    data = json.loads(text[start : end + 1], object_pairs_hook=_unique_fields)
     if not isinstance(data, dict):
         raise ValueError("reply JSON is not an object")
-    return {str(key): str(value) for key, value in data.items()}
+    if any(not isinstance(value, str) or not value.strip() for value in data.values()):
+        raise ValueError("translation values must be non-empty strings")
+    return data
+
+
+def _valid_translation(source: str, text: object) -> bool:
+    return (
+        isinstance(text, str)
+        and bool(text.strip())
+        and not _INVALID_TEXT.search(text)
+        and Counter(_URL.findall(source)) <= Counter(_URL.findall(text))
+    )
 
 
 def _translate_chunk(
@@ -110,10 +134,12 @@ def _translate_chunk(
             last_error = str(exc)[:160]
             result.retries += int(attempt < MAX_ATTEMPTS)
             continue
-        missing = wanted - set(data)
-        if not missing:
-            return {key: value for key, value in data.items() if key in wanted}
-        last_error = f"{len(missing)} ids missing from the reply"
+        if data.keys() != wanted:
+            last_error = "reply ids differ from the source"
+        elif not all(_valid_translation(block.text, data[block.id]) for block in chunk):
+            last_error = "reply contains invalid text or dropped or changed a URL"
+        else:
+            return data
         result.retries += int(attempt < MAX_ATTEMPTS)
     warn(f"chunk failed after {MAX_ATTEMPTS} attempts: {last_error}")
     result.unresolved.extend(sorted(wanted))
@@ -212,13 +238,21 @@ def _checkpoint_path(result_dir: Path, slug: str, target_lang: str) -> Path:
     return result_dir / f"{slug}--{slugify(target_lang)}--translation-checkpoint.json"
 
 
-def _load_checkpoint(path: Path, blocks: list[Block]) -> dict[str, str]:
+def _glossary_key(glossary: str) -> str:
+    return hashlib.sha256(glossary.encode("utf-8")).hexdigest() if glossary else ""
+
+
+def _load_checkpoint(
+    path: Path, blocks: list[Block], target_lang: str, glossary: str = ""
+) -> dict[str, str]:
     """Translated text for blocks whose source text is still the one that was translated."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return {}
     if not isinstance(data, dict) or data.get("version") != 2:
+        return {}
+    if data.get("lang") != target_lang or data.get("glossary", "") != _glossary_key(glossary):
         return {}
     saved = data.get("blocks")
     if not isinstance(saved, dict):
@@ -229,25 +263,32 @@ def _load_checkpoint(path: Path, blocks: list[Block]) -> dict[str, str]:
         if not isinstance(entry, dict):
             continue
         text = entry.get("text")
-        if source_by_id.get(block_id) == entry.get("source") and isinstance(text, str):
-            done[str(block_id)] = text
+        source = source_by_id.get(block_id)
+        if (
+            source is not None
+            and source == entry.get("source")
+            and _valid_translation(source, text)
+        ):
+            done[block_id] = text
     return done
 
 
 def _write_checkpoint(
-    path: Path, target_lang: str, blocks: list[Block], done: dict[str, str]
+    path: Path, target_lang: str, blocks: list[Block], done: dict[str, str], glossary: str = ""
 ) -> None:
     source_by_id = {block.id: block.text for block in blocks}
     payload = {
         "version": 2,
         "lang": target_lang,
+        "glossary": _glossary_key(glossary),
         "blocks": {
             block_id: {"source": source_by_id[block_id], "text": text}
             for block_id, text in done.items()
             if block_id in source_by_id
         },
     }
-    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    with staged_output(path) as target:
+        target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
 def translate_source(
@@ -264,6 +305,8 @@ def translate_source(
 ) -> TranslateResult:
     if output_format not in FORMATS:
         raise PdfPrepError(f"Unknown output format {output_format!r}; expected one of {FORMATS}")
+    if not target_lang.strip():
+        raise PdfPrepError("Target language cannot be empty")
     result_dir = cfg.result_dir
     result_dir.mkdir(parents=True, exist_ok=True)
     result = TranslateResult(info=doc_info, result_dir=result_dir)
@@ -290,7 +333,7 @@ def translate_source(
     checkpoint = _checkpoint_path(result_dir, doc_info.slug, target_lang)
     done: dict[str, str] = {}
     if resume and checkpoint.is_file():
-        done = _load_checkpoint(checkpoint, blocks)
+        done = _load_checkpoint(checkpoint, blocks, target_lang, glossary)
         if done:
             info(f"{source.name}: resuming, {len(done)} blocks already translated")
 
@@ -300,43 +343,62 @@ def translate_source(
     for number, chunk in enumerate(chunks, start=1):
         info(f"{source.name}: chunk {number}/{len(chunks)} ({len(chunk)} blocks)")
         done.update(_translate_chunk(provider, chunk, target_lang, glossary, result))
-        _write_checkpoint(checkpoint, target_lang, blocks, done)
+        _write_checkpoint(checkpoint, target_lang, blocks, done, glossary)
 
-    translated = [replace(block, text=done.get(block.id, block.text)) for block in blocks]
+    if result.unresolved:
+        raise PdfPrepError(
+            f"{doc_info.path.name}: {len(result.unresolved)} unresolved blocks; "
+            "translation not replaced, rerun to resume"
+        )
+    translated = [replace(block, text=done[block.id]) for block in blocks]
     result.blocks_translated = sum(1 for block in blocks if block.id in done)
 
-    title = f"{source.stem} — {target_lang}"
-    if output_format == "markdown":
-        path = result_dir / f"{doc_info.slug}--translated.md"
-        _render_markdown(translated, title, path)
-    elif output_format == "docx":
-        path = result_dir / f"{doc_info.slug}--translated.docx"
-        _render_docx(translated, title, path)
-    else:
-        path = result_dir / f"{doc_info.slug}--translated.pdf"
-        _render_pdf(source, translated, path, result)
-    result.outputs.append(path)
-
+    title = f"{doc_info.path.stem} — {target_lang}"
+    suffix = "md" if output_format == "markdown" else output_format
+    path = result_dir / f"{doc_info.slug}--translated.{suffix}"
     representation = result_dir / f"{doc_info.slug}--blocks.json"
-    representation.write_text(
-        json.dumps(
-            [
-                {
-                    "id": block.id,
-                    "page": block.page + 1,
-                    "bbox": list(block.bbox),
-                    "kind": block.kind,
-                    "source": block.text,
-                    "translated": done.get(block.id),
-                }
-                for block in blocks
-            ],
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    result.outputs.append(representation)
+    with tempfile.TemporaryDirectory(dir=result_dir, prefix=".pdfprep-") as directory:
+        target = Path(directory) / path.name
+        metadata = target.with_name(representation.name)
+        if output_format == "markdown":
+            _render_markdown(translated, title, target)
+        elif output_format == "docx":
+            _render_docx(translated, title, target)
+        else:
+            _render_pdf(source, translated, target, result)
+            if result.overflow:
+                raise PdfPrepError(
+                    f"{doc_info.path.name}: layout overflow in {len(result.overflow)} blocks; "
+                    "PDF not replaced"
+                )
+        entries = [
+            {
+                "id": block.id,
+                "page": block.page + 1,
+                "bbox": list(block.bbox),
+                "kind": block.kind,
+                "source": block.text,
+                "translated": done[block.id],
+            }
+            for block in blocks
+        ]
+        metadata.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
+        # A failed final rename must not leave new metadata next to the old translation.
+        previous = target.with_name("previous.json")
+        if representation.is_file():
+            representation.replace(previous)
+        published = False
+        try:
+            metadata.replace(representation)
+            published = True
+            target.replace(path)
+        except BaseException:
+            if previous.exists():
+                previous.replace(representation)
+            elif published:
+                representation.unlink(missing_ok=True)
+            raise
+    result.outputs.extend((path, representation))
     return result
 
 
@@ -384,16 +446,22 @@ def verify_urls(blocks_json: Path) -> tuple[str, str]:
     """Every URL in the source must still be present, character-identical, in the output."""
     try:
         data = json.loads(blocks_json.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return "not run", str(exc)[:80]
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        return "fail", str(exc)[:80]
+    if not isinstance(data, list) or not data:
+        return "fail", "missing translation blocks"
     missing = 0
     total = 0
     for entry in data:
-        for url in _URL.findall(entry.get("source", "")):
-            total += 1
-            # A longer URL that merely starts with the source URL is not the same URL.
-            if url not in set(_URL.findall(entry.get("translated") or "")):
-                missing += 1
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("source"), str)
+            or not isinstance(entry.get("translated"), str)
+        ):
+            return "fail", "invalid translation block"
+        urls = Counter(_URL.findall(entry["source"]))
+        total += urls.total()
+        missing += (urls - Counter(_URL.findall(entry["translated"]))).total()
     if total == 0:
         return "n/a", "no URLs in the source"
     return ("pass" if missing == 0 else "fail", f"{total - missing} of {total} URLs preserved")

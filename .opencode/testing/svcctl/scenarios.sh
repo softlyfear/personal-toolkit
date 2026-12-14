@@ -26,7 +26,8 @@ verify_status_all_uninstalled() {
 presetup_install_postgresql() { docker exec "$1" bash -c 'apt-get update -qq && apt-get install -y -qq postgresql >/dev/null'; }
 presetup_install_docker() { docker exec "$1" bash -c 'apt-get update -qq && apt-get install -y -qq docker.io >/dev/null'; }
 presetup_install_both() {
-  presetup_install_postgresql "$1"
+  # shellcheck disable=SC2310 # propagate the first package installation failure
+  presetup_install_postgresql "$1" || return 1
   presetup_install_docker "$1"
 }
 presetup_remove_wget() { docker exec "$1" bash -c 'apt-get remove -y -qq wget >/dev/null'; }
@@ -36,7 +37,7 @@ presetup_remove_sudo() {
   docker exec "$1" bash -c 'SUDO_FORCE_REMOVE=yes apt-get remove -y --purge -qq sudo >/dev/null'
 }
 presetup_nonroot_user() {
-  docker exec "$1" useradd -m -s /bin/bash svctester
+  docker exec "$1" useradd -m -s /bin/bash svctester || return 1
   docker exec "$1" bash -c "echo 'svctester ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/svctester && chmod 440 /etc/sudoers.d/svctester"
 }
 
@@ -103,10 +104,8 @@ run_postgresql_lifecycle() {
   local scen_id="05_POSTGRESQL_LIFECYCLE"
   # shellcheck disable=SC2154 # set as readonly by run.sh before this file is sourced
   local log="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-  presetup_install_postgresql "${cname}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_install_postgresql || return 1
 
   local rc=0 status="PASS" note=""
   # shellcheck disable=SC2094 # this group appends to the same log its helpers read back
@@ -180,10 +179,8 @@ run_postgresql_lifecycle() {
 run_docker_lifecycle() {
   local scen_id="06_DOCKER_LIFECYCLE"
   local log="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-  presetup_install_docker "${cname}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_install_docker || return 1
 
   local status="PASS" note=""
   # shellcheck disable=SC2094 # this group appends to the same log its helpers read back
@@ -241,10 +238,8 @@ run_docker_lifecycle() {
 run_all_target_status() {
   local scen_id="07_ALL_TARGET_STATUS"
   local log="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-  presetup_install_both "${cname}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_install_both || return 1
 
   local rc=0
   run_svcctl "${cname}" "${log}" status all || rc=$?
@@ -272,12 +267,10 @@ run_all_target_status() {
 run_install_fresh_then_idempotent() {
   local scen_id="INSTALL_SVCCTL_FRESH_AND_IDEMPOTENT"
   local log1="${RESULTS_DIR}/${scen_id}_fresh.log" log2="${RESULTS_DIR}/${scen_id}_idempotent.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_workspace_download || return 1
 
   local rc1=0 rc2=0
-  presetup_workspace_download "${cname}" install_svcctl.sh service-manager.sh
   run_install_svcctl "${cname}" "${log1}" || rc1=$?
 
   local status="PASS" note=""
@@ -326,10 +319,8 @@ run_install_fresh_then_idempotent() {
 run_install_missing_wget() {
   local scen_id="08_INSTALL_SVCCTL_MISSING_WGET"
   local log="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-  presetup_remove_wget "${cname}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_remove_wget || return 1
 
   local rc=0
   run_install_svcctl "${cname}" "${log}" || rc=$?
@@ -352,11 +343,8 @@ run_install_missing_wget() {
 run_install_nonroot_sudo() {
   local scen_id="09_INSTALL_SVCCTL_NONROOT_SUDO"
   local log="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-  presetup_nonroot_user "${cname}"
-  presetup_workspace_download "${cname}" install_svcctl.sh service-manager.sh
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_nonroot_user presetup_workspace_download || return 1
 
   local rc=0
   run_install_svcctl "${cname}" "${log}" -u svctester || rc=$?
@@ -384,11 +372,8 @@ run_install_nonroot_sudo() {
 run_install_nonroot_no_sudo() {
   local scen_id="10_INSTALL_SVCCTL_NONROOT_NO_SUDO"
   local log="${RESULTS_DIR}/${scen_id}.log"
-  local out tag cname
-  out="$(start_scenario_container "${scen_id}")" || return 1
-  IFS=' ' read -r tag cname <<< "${out}"
-  presetup_nonroot_user "${cname}"
-  presetup_remove_sudo "${cname}"
+  local tag cname
+  start_scenario_container "${scen_id}" tag cname presetup_nonroot_user presetup_remove_sudo || return 1
 
   local rc=0
   run_install_svcctl "${cname}" "${log}" -u svctester || rc=$?

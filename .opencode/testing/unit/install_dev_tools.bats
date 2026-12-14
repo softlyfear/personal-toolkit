@@ -103,3 +103,20 @@ setup() {
   assert_success
   assert_output "SOURCED"
 }
+
+@test "invalid selections fail before installing even the first tool" {
+  id() { echo 0; }
+  install_git() { echo attempted; }
+  run main git unknown
+  assert_failure
+  refute_output --partial attempted
+}
+
+@test "terminal input failure differs from explicitly declining all tools" {
+  id() { echo 0; }
+  tty_is_usable() { return 0; }
+  pick_interactive() { return 1; }
+  run main --interactive
+  assert_failure
+  refute_output --partial 'No tools selected'
+}

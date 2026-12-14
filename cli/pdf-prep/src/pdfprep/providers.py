@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 
 from pdfprep.config import ANTHROPIC_API, CLAUDE_CLI, OPENAI_COMPATIBLE, LlmConfig
 from pdfprep.ui import PdfPrepError
@@ -31,8 +32,10 @@ class Provider:
         raise NotImplementedError
 
     def check(self) -> str:
-        """Return a human-readable readiness line, or raise PdfPrepError."""
-        raise NotImplementedError
+        reply = self.complete("Answer with the single word: ready", "ready?")
+        if not reply.strip():
+            raise PdfPrepError(f"{self.name} returned an empty reply")
+        return f"{self.name} · model {self.model} · reply received"
 
 
 class ClaudeCliProvider(Provider):
@@ -54,14 +57,13 @@ class ClaudeCliProvider(Provider):
         command = [
             self._binary(),
             "-p",
-            user,
             "--model",
             self.model,
             # Replace Claude Code's agent prompt, tools, MCP, skills and user settings: ~30k
             # tokens of subscription limit per call otherwise, and the user's `language`
             # setting would compete with the target language
-            "--system-prompt",
-            system,
+            "--system-prompt-file",
+            "system.txt",
             "--tools",
             "",
             "--strict-mcp-config",
@@ -72,25 +74,23 @@ class ClaudeCliProvider(Provider):
             "--no-session-persistence",
         ]
         try:
-            done = subprocess.run(
-                command,
-                # Keep CLAUDE.md files of the caller's working directory out of the context
-                cwd=tempfile.gettempdir(),
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_s,
-                check=False,
-            )
+            with tempfile.TemporaryDirectory(prefix="pdfprep-") as cwd:
+                # The prompt can include the user's private glossary.
+                Path(cwd, "system.txt").write_text(system, encoding="utf-8")
+                done = subprocess.run(
+                    command,
+                    input=user,
+                    cwd=cwd,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.timeout_s,
+                    check=False,
+                )
         except subprocess.TimeoutExpired as exc:
             raise PdfPrepError(f"claude CLI timed out after {self.timeout_s}s") from exc
         if done.returncode != 0:
-            detail = (done.stderr or done.stdout or "").strip()[:400]
-            raise PdfPrepError(f"claude CLI exited {done.returncode}: {detail}")
+            raise PdfPrepError(f"claude CLI exited {done.returncode}")
         return done.stdout.strip()
-
-    def check(self) -> str:
-        reply = self.complete("Answer with the single word: ready", "ready?")
-        return f"{self.name} · model {self.model} · reply: {reply[:60]}"
 
 
 class AnthropicApiProvider(Provider):
@@ -123,24 +123,25 @@ class AnthropicApiProvider(Provider):
         return self.model
 
     def complete(self, system: str, user: str, schema: dict | None = None) -> str:
-        client = self._client()
         extra = (
             {"output_config": {"format": {"type": "json_schema", "schema": schema}}}
             if schema
             else {}
         )
-        message = client.messages.create(
-            model=self._resolve_model(client),
-            max_tokens=self.cfg.max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-            **extra,
-        )
-        return "".join(block.text for block in message.content if block.type == "text").strip()
+        with self._client() as client:
+            from anthropic import AnthropicError
 
-    def check(self) -> str:
-        reply = self.complete("Answer with the single word: ready", "ready?")
-        return f"{self.name} · model {self.model} · reply: {reply[:60]}"
+            try:
+                message = client.messages.create(
+                    model=self._resolve_model(client),
+                    max_tokens=self.cfg.max_tokens,
+                    system=system,
+                    messages=[{"role": "user", "content": user}],
+                    **extra,
+                )
+            except AnthropicError as exc:
+                raise PdfPrepError(f"Anthropic request failed: {type(exc).__name__}") from exc
+        return "".join(block.text for block in message.content if block.type == "text").strip()
 
 
 class OpenAiCompatibleProvider(Provider):
@@ -164,19 +165,23 @@ class OpenAiCompatibleProvider(Provider):
         return OpenAI(**kwargs)
 
     def complete(self, system: str, user: str, schema: dict | None = None) -> str:
-        response = self._client().chat.completions.create(
-            model=self.model,
-            max_tokens=self.cfg.max_tokens,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-        )
-        return (response.choices[0].message.content or "").strip()
+        with self._client() as client:
+            from openai import OpenAIError
 
-    def check(self) -> str:
-        reply = self.complete("Answer with the single word: ready", "ready?")
-        return f"{self.name} · model {self.model} · reply: {reply[:60]}"
+            try:
+                response = client.chat.completions.create(
+                    model=self.model,
+                    max_tokens=self.cfg.max_tokens,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                )
+            except OpenAIError as exc:
+                raise PdfPrepError(f"OpenAI request failed: {type(exc).__name__}") from exc
+        if not response.choices:
+            raise PdfPrepError("OpenAI returned no choices")
+        return (response.choices[0].message.content or "").strip()
 
 
 def build(cfg: LlmConfig) -> Provider:
