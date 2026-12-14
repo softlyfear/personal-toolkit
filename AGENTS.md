@@ -204,8 +204,22 @@ the split and, importantly, the list of things **no** container can prove (real 
 packet filtering, Fail2Ban actually banning, host sysctl, reboot persistence, xrdp sessions) —
 those need a real VPS.
 
-Launch every suite through the `docker-suite` skill (`.opencode/skills/docker-suite/`); the
+Launch every Docker suite through the `docker-suite` skill (`.opencode/skills/docker-suite/`); the
 harness itself is described in `.opencode/testing/AGENTS.md`.
+
+### Disposable VPS tests
+
+When the user explicitly identifies a disposable test VPS in the current chat and requests live
+verification, use the SSH details they provide for that host and task only. No separate connection
+confirmation is needed. This covers the requested provisioning tests, temporary test accounts and
+keys, rollback checks and required reboots on that VPS. It does not authorize access to other hosts
+or reuse of credentials in later tasks.
+
+Use a protected input channel for secrets. Never echo connection details or put credentials in
+command arguments, logs, project files or commits. If protected input is unavailable, ask for a
+local SSH alias or protected file path. Check the target OS and initial access first, keep a recovery
+session and arm auto-revert before SSH/UFW changes. Verify a separate login before confirming.
+Restore the agreed access state, remove temporary test credentials and report any remaining changes.
 
 ## `cli/`
 

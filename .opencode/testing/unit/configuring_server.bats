@@ -304,7 +304,7 @@ setup() {
 
 @test "generated auto-revert helper passes bash -n" {
   local script="${BATS_TEST_TMPDIR}/hardening-autorevert"
-  print_hardening_autorevert_script 10 > "${script}"
+  print_hardening_autorevert_script 10 enabled disabled > "${script}"
   run bash -n "${script}"
   assert_success
   grep -q 'restore_autorevert_snapshot' "${script}"

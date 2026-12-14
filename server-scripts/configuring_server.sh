@@ -969,7 +969,7 @@ restore_autorevert_snapshot() {
 # The installed helper is standalone (the wget-piped script is not left on the
 # host), so it embeds restore_autorevert_snapshot rather than sourcing this file.
 print_hardening_autorevert_script() {
-  local minutes="$1"
+  local minutes="$1" socket_mode="$2" service_mode="$3"
   local fn_text=""
   # shellcheck disable=SC2312 # declare -f failing would leave an empty helper, caught by bash -n below
   fn_text="$(declare -f restore_autorevert_snapshot)"
@@ -983,6 +983,7 @@ logger -t hardening-autorevert "no confirmation within ${minutes}m — restoring
 EOF
   printf '%s\n' "${fn_text}"
   printf 'snapshot=%q\n' "${AUTOREVERT_SNAPSHOT}"
+  printf 'socket_mode=%q\nservice_mode=%q\n' "${socket_mode}" "${service_mode}"
   cat << 'EOF'
 rc=0
 restore_autorevert_snapshot "${snapshot}" || rc=$?
@@ -1001,9 +1002,22 @@ if ((rc == 0)); then
     rc=1
   fi
 fi
-systemctl unmask ssh.socket > /dev/null 2>&1 || true
-systemctl enable --now ssh.socket > /dev/null 2>&1 || true
-systemctl restart ssh.service || rc=1
+# Ubuntu's ssh.socket adds a dependency to ssh.service. Starting the socket
+# separately while the standalone daemon is running is refused by systemd.
+case "${socket_mode}" in
+  enabled) systemctl unmask ssh.socket && systemctl enable ssh.socket || rc=1 ;;
+  disabled) systemctl unmask ssh.socket || rc=1 ;;
+esac
+if ! systemctl restart ssh.service; then
+  rc=1
+elif [[ "${socket_mode}" == enabled ]]; then
+  # Never disable the fallback service unless socket activation works at boot and now.
+  if ! systemctl is-enabled --quiet ssh.socket || ! systemctl is-active --quiet ssh.socket; then
+    rc=1
+  elif [[ "${service_mode}" == disabled ]]; then
+    systemctl disable ssh.service || rc=1
+  fi
+fi
 systemctl stop fail2ban > /dev/null 2>&1 || true
 systemctl disable --now hardening-autorevert.timer > /dev/null 2>&1 || true
 if ((rc != 0)); then
@@ -1042,7 +1056,7 @@ EOF
 # warning is advice; this is the only mechanism that actually recovers a server
 # nobody can log into.
 install_lockout_autorevert() {
-  local minutes="$1"
+  local minutes="$1" socket_mode service_mode
   local -a snapshot_paths=(ssh)
 
   # The firewall is part of "the way it was": disabling UFW outright would recover access
@@ -1055,7 +1069,10 @@ install_lockout_autorevert() {
     || err "Failed to snapshot SSH/UFW config for auto-revert"
   chmod 600 "${AUTOREVERT_SNAPSHOT}"
 
-  print_hardening_autorevert_script "${minutes}" > "${AUTOREVERT_SCRIPT}"
+  # is-enabled prints the state even when disabled or masked (nonzero exit).
+  socket_mode="$(systemctl is-enabled ssh.socket 2> /dev/null || true)"
+  service_mode="$(systemctl is-enabled ssh.service 2> /dev/null || true)"
+  print_hardening_autorevert_script "${minutes}" "${socket_mode}" "${service_mode}" > "${AUTOREVERT_SCRIPT}"
   [[ -s "${AUTOREVERT_SCRIPT}" ]] || err "Failed to write ${AUTOREVERT_SCRIPT}"
   bash -n "${AUTOREVERT_SCRIPT}" || err "Auto-revert helper failed bash -n"
   chmod 700 "${AUTOREVERT_SCRIPT}"
