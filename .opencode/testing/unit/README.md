@@ -76,7 +76,7 @@ external client. The following therefore need a real VPS and are **not** covered
 | sysctl network hardening | Container `sysctl` writes are namespaced or rejected; the host kernel is untouched | `sysctl -a` on the VPS after reboot, compare with `/etc/sysctl.d/98-hardening.conf` |
 | `systemd-timesyncd` synchronising | The unit ships `ConditionVirtualization=!container`, so it is enabled but never started; `NTPSynchronized=yes` inside Docker is the host clock showing through | `timedatectl` on the VPS |
 | Reboot-persistent state | Containers are destroyed after each scenario | Reboot the VPS and re-check ports, UFW, Fail2Ban, sysctl |
-| SSH socket activation | The target image boots sshd from `ssh.service`, so `ssh.socket` enablement is never the pre-state a rollback has to restore | `systemctl is-enabled ssh.socket ssh.service` before hardening, after a failed run, and again after a reboot |
+| SSH socket activation across reboot | `25_SOCKET_AUTOREVERT` exercises socket activation and the installed recovery service, but cannot verify the next boot | `systemctl is-enabled ssh.socket ssh.service` before hardening and after recovery and reboot |
 | `unattended-upgrades` actually upgrading | Only the config is asserted; no timer fires within a scenario | `unattended-upgrade --dry-run -d` on the VPS |
 | xrdp session usability | No RDP client, no X server, no GPU | Connect a real RDP client and log into the desktop |
 | Provider default-user removal under load | No real logged-in session holding the account open | Run on a fresh provider VPS that still has its default account |

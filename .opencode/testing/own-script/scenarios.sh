@@ -416,8 +416,28 @@ verify_confirm_window() {
   return "${rc}"
 }
 
-# The only scenario that exercises rollback_on_failure. Everything else here proves
-# the script works; this one proves that when it doesn't, it puts the box back.
+# Exercise the installed fallback, not the EXIT trap or the confirmation path.
+verify_socket_autorevert() {
+  local name="$1" log="$2"
+  # shellcheck disable=SC2310 # require the hardened state before triggering the fallback
+  verify_common_hardening "${name}" "${log}" tester25 2244 key || return 1
+  docker exec "${name}" bash -ec '
+    systemctl is-active --quiet hardening-autorevert.timer
+    systemctl is-enabled --quiet ssh.service
+    if ! systemctl start hardening-autorevert.service; then
+      journalctl -b --no-pager -o cat -u hardening-autorevert.service -u ssh.socket -u ssh.service -n 18
+      systemctl show -p Id -p ActiveState -p UnitFileState ssh.service ssh.socket
+      exit 1
+    fi
+    systemctl is-enabled --quiet ssh.socket
+    systemctl is-active --quiet ssh.socket
+    test "$(systemctl is-enabled ssh.service)" = disabled
+    sshd -T | grep -iq "^port 22$"
+    ss -ltnH "sport = :22" | grep -q LISTEN
+    test ! -e /root/.pre-hardening-ssh.tar
+    test ! -e /etc/systemd/system/hardening-autorevert.timer'
+}
+
 verify_rollback_on_failure() {
   local name="$1" log="$2" rc=0
 
@@ -568,6 +588,18 @@ done
 exec /usr/sbin/ufw.real "$@"
 WRAP
     chmod 755 /usr/sbin/ufw'
+}
+
+presetup_socket_activation() {
+  docker exec "$1" bash -ec '
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends openssh-server
+    systemctl disable --now ssh.service
+    systemctl unmask ssh.socket
+    systemctl enable --now ssh.socket
+    systemctl is-active --quiet ssh.socket
+    test "$(systemctl is-enabled ssh.service)" = disabled'
 }
 
 # --- Orchestration ---
@@ -741,6 +773,9 @@ run_all_scenarios() {
     "Paste your SSH PUBLIC KEY${TAB}${FIXTURE_ED25519_PUB}"
   )
   run_heavy_scenario 18_CONFIRM_WINDOW ubuntu:latest 0 verify_confirm_window - args prompts
+
+  args=(--user tester25 --confirm-window 30)
+  run_heavy_scenario 25_SOCKET_AUTOREVERT ubuntu:latest 0 verify_socket_autorevert presetup_socket_activation args prompts
 
   args=(--user tester19)
   prompts=(
