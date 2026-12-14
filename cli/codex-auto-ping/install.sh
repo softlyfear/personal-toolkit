@@ -151,7 +151,7 @@ verify_login() {
   local output="" status=0
 
   output="$(env -u OPENAI_API_KEY -u CODEX_API_KEY codex login status 2>&1)" || status=$?
-  if [[ "${status}" -eq 0 && "${output}" == *"Logged in using ChatGPT"* ]]; then
+  if [[ "${status}" -eq 0 ]] && grep -qxE '[[:space:]]*Logged in using ChatGPT[[:space:]]*' <<< "${output}"; then
     ok "Saved ChatGPT login found"
     return 0
   fi

@@ -17,7 +17,7 @@ readonly BIN_DIR="/usr/local/bin"
 readonly SOURCE_URL="${BASE_URL}/service-manager.sh"
 readonly TARGET_FILE="${BIN_DIR}/svcctl"
 # Update the checksum together with service-manager.sh.
-readonly EXPECTED_SHA256="fb711db9ded716f88bf956e8860a5c02d14cc019f161915a3b44d3c74fcb653d"
+readonly EXPECTED_SHA256="9ed0803f9fa4318bc38c09af84e5c2218ed1d999f7c765d0b585ded5cd98719d"
 
 # =============================================================================
 # Script state

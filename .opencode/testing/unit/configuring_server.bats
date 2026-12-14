@@ -313,6 +313,47 @@ setup() {
   assert_failure
 }
 
+@test "auto-revert distinguishes restored SSH from a failed firewall restore" {
+  local root="${BATS_TEST_TMPDIR}" stage="${BATS_TEST_TMPDIR}/stage"
+  mkdir -p "${stage}/ssh" "${stage}/ufw" "${root}/live/ssh"
+  printf 'restored\n' > "${stage}/ssh/sshd_config"
+  printf 'rules\n' > "${stage}/ufw/user.rules"
+  printf 'not a directory\n' > "${root}/live/ufw"
+  tar -C "${stage}" -cf "${root}/snapshot" ssh ufw
+  run restore_autorevert_snapshot "${root}/snapshot" "${root}/live/ssh" "${root}/live/ufw" "${root}/live/default/ufw"
+  assert_failure 2
+  assert_equal "$(< "${root}/live/ssh/sshd_config")" restored
+}
+
+@test "rollback cannot use an interrupted copy as the original configuration" {
+  local file="${BATS_TEST_TMPDIR}/original" backup=""
+  ROLLBACK_ID=test
+  printf 'complete\n' > "${file}"
+  cp() { printf 'partial\n' > "${!#}"; return 1; }
+  backup_for_rollback "${file}" backup && return 1
+  assert_equal "${backup}" ""
+  assert_equal "$(< "${file}")" complete
+  [[ ! -e "${file}.bak_test" ]]
+}
+
+@test "an interrupted restore preserves both the recovery file and the live file" {
+  local backup="${BATS_TEST_TMPDIR}/backup" live="${BATS_TEST_TMPDIR}/live"
+  printf 'original\n' > "${backup}"
+  printf 'current\n' > "${live}"
+  chmod 440 "${backup}"
+  cp() { printf 'partial\n' > "${!#}"; return 1; }
+  run restore_rollback_file "${backup}" "${live}"
+  assert_failure
+  assert_equal "$(< "${backup}")" original
+  assert_equal "$(< "${live}")" current
+  ! compgen -G "${live}.restore.*"
+  unset -f cp
+  run restore_rollback_file "${backup}" "${live}"
+  assert_success
+  assert_equal "$(< "${live}")" original
+  assert_equal "$(stat -c %a "${live}")" 440
+}
+
 @test "hardening-confirm does not report success unless the timer is disarmed" {
   local bin="${BATS_TEST_TMPDIR}/confirm-bin"
   local script="${BATS_TEST_TMPDIR}/hardening-confirm"
@@ -418,6 +459,71 @@ EOF
 @test "parse_cli_args rejects overflowing SSH ports before arithmetic" {
   run bash -c "source '${REPO_ROOT}/server-scripts/configuring_server.sh'; parse_cli_args 18446744073709551624"
   assert_failure 1
+}
+
+@test "confirm window rejects overflow and accepts padded decimal minutes" {
+  run parse_cli_args --confirm-window 18446744073709551621
+  assert_failure 1
+  parse_cli_args --confirm-window 000008
+  assert_equal "${CONFIRM_WINDOW_MIN}" 8
+}
+
+@test "password input cannot contain additional chpasswd records" {
+  run parse_cli_args --password $'first\nsecond:value'
+  assert_failure 1
+  refute_output --partial 'second:value'
+}
+
+@test "summary preserves literal backslashes in credentials" {
+  run sum_cmd 'Password: a\cb\n'
+  assert_output --partial 'Password: a\cb\n'
+}
+
+@test "history cleanup skips links and missing accounts" {
+  local home="${BATS_TEST_TMPDIR}"
+  getent() {
+    [[ "$2" == fixture ]] || return 2
+    printf 'fixture:x:1000:1000::%s:/bin/bash\n' "${home}"
+  }
+  printf 'preserved\n' > "${home}/document"
+  ln -s document "${home}/.bash_history"
+  run clear_history_file_for_user fixture
+  assert_success
+  assert_equal "$(< "${home}/document")" preserved
+  run clear_history_file_for_user missing
+  assert_success
+}
+
+@test "SSH key verification ignores comments and compares complete key fields" {
+  local keys=$'# ssh-ed25519 AAAA\nssh-ed25519 AAAAB other ssh-rsa comment'
+  run merge_authorized_keys 'ssh-ed25519 AAAA' < <(printf '%s' "${keys}")
+  assert_success
+  assert_output "${keys}"$'\nssh-ed25519 AAAA'
+  run merge_authorized_keys 'ssh-ed25519 AAAA updated' <<< $'ssh-ed25519 AAAA original\ncommand="echo hi" ssh-rsa BBBB'
+  assert_success
+  assert_line 'ssh-ed25519 AAAA original'
+  refute_output --partial 'updated'
+  refute_output --partial 'BBBB'
+}
+
+@test "SSH key installation never appends an unrestricted copy of a restricted key" {
+  run merge_authorized_keys 'ssh-ed25519 AAAA updated' <<< 'restrict,command="echo hi" ssh-ed25519 AAAA original'
+  assert_failure 1
+  assert_output --partial 'already has options'
+  refute_output --partial 'updated'
+}
+
+@test "SSH LIMIT must be incoming and unrestricted in both families" {
+  ufw() { printf '%s\n' "${fixture}"; }
+  fixture=$'[ 1] 2244/tcp LIMIT OUT Anywhere\n[ 2] 2244/tcp (v6) LIMIT IN Anywhere (v6)'
+  run ufw_limit_rule_present 2244/tcp
+  assert_failure
+  fixture=$'[ 1] 2244/tcp LIMIT IN Anywhere\n[ 2] 2244/tcp (v6) LIMIT IN 2001:db8::1'
+  run ufw_limit_rule_present 2244/tcp
+  assert_failure
+  fixture=$'[ 1] 2244/tcp LIMIT IN Anywhere # SSH\n[ 2] 2244/tcp (v6) LIMIT IN Anywhere (v6)'
+  run ufw_limit_rule_present 2244/tcp
+  assert_success
 }
 
 @test "parse_cli_args treats a zero-padded port as decimal" {

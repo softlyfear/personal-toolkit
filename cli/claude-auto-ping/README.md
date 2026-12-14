@@ -1,8 +1,7 @@
 # claude-auto-ping
 
-A Claude subscription counts usage in **5-hour windows**, and a window starts with your first message.
-This tool sends Claude one short message four times a day, so a fresh window is already running when you
-sit down to work.
+This tool sends Claude one short message four times a day. A successful ping confirms a reply,
+not the start of a new subscription window.
 
 - Sends at **06:00, 11:01, 16:02, 21:03 Moscow time**, whatever time zone the server is in.
 - Runs in the background on a Linux server and starts again by itself after a reboot.
@@ -71,7 +70,7 @@ journalctl --user -u claude-auto-ping -n 20 --no-pager
 
 | You see                     | Meaning                                                    |
 | --------------------------- | ---------------------------------------------------------- |
-| `window opened in 3.9s`     | A message went through and a new window has started.       |
+| `ping sent in 3.9s`         | Claude returned a non-empty reply.                         |
 | `next ping 22.10 21:03 MSK` | Waiting for the next send time.                            |
 | `attempt 1/3 failed`        | A temporary error. It retries in 2 minutes, up to 3 times. |
 | `login is dead, no retry`   | The token stopped working. See below.                      |
@@ -136,7 +135,7 @@ you can change that path with `CLAUDE_AUTO_PING_DIR`. It doesn't clone the repos
 systemd **user** unit in `~/.config/systemd/user/` and turns on linger so the unit keeps running after
 logout. Nothing is installed system-wide.
 
-The login check in step 1 sends one real message, so it already starts a window.
+The login check in step 1 sends one real message. Raw replies and diagnostics are not logged.
 
 ### How the token is used
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -26,6 +27,11 @@ from pdfprep.ui import PdfPrepError, error, info, ok, step, table, warn
 def _sources(cfg: Config, scope: list[str] | None) -> list[Path]:
     cfg.task_dir.mkdir(parents=True, exist_ok=True)
     found = pdfdoc.discover(cfg.task_dir, scope)
+    # Compressed files keep their source names and cannot be identified by a suffix.
+    root = cfg.task_dir.resolve()
+    for folder in (cfg.result_dir.resolve(), cfg.work_dir.resolve()):
+        if root in folder.parents:
+            found = [path for path in found if not path.resolve().is_relative_to(folder)]
     if not found:
         raise PdfPrepError(f"No PDF found in {cfg.task_dir} — put your files there and re-run")
     info(f"task dir:   {cfg.task_dir}")
@@ -35,14 +41,16 @@ def _sources(cfg: Config, scope: list[str] | None) -> list[Path]:
     return found
 
 
-def _inspect_all(sources: list[Path], cfg: Config) -> tuple[dict[Path, DocInfo], list[str]]:
+def _inspect_all(
+    sources: list[Path], cfg: Config, *, claim: bool = True
+) -> tuple[dict[Path, DocInfo], list[str]]:
     infos: dict[Path, DocInfo] = {}
     skipped: list[str] = []
-    slugs = pdfdoc.unique_slugs(sources, cfg.task_dir, cfg.result_dir)
+    slugs = pdfdoc.unique_slugs(sources, cfg.task_dir, cfg.result_dir if claim else None)
     for source in sources:
         try:
             infos[source] = replace(pdfdoc.inspect(source), slug=slugs[source])
-        except PdfPrepError as exc:
+        except (OSError, PdfPrepError) as exc:
             warn(f"skipped: {exc}")
             skipped.append(str(exc))
     return infos, skipped
@@ -107,7 +115,7 @@ def _compressed_copy(source: Path, doc_info: DocInfo, cfg: Config) -> Path:
 def cmd_split(args, cfg: Config) -> int:
     sources = _sources(cfg, args.scope)
     infos, skipped = _inspect_all(sources, cfg)
-    failures = 0
+    failures = len(skipped)
     for source in sources:
         doc_info = infos.get(source)
         if doc_info is None:
@@ -135,7 +143,7 @@ def cmd_split(args, cfg: Config) -> int:
             result = split.split_source(
                 staged, cfg, doc_info, ocr_pages=ocr_pages, ocr_engine=engine
             )
-        except (OSError, PdfPrepError) as exc:
+        except (OSError, RuntimeError, PdfPrepError) as exc:
             error(str(exc))
             failures += 1
             continue
@@ -206,7 +214,7 @@ def cmd_compress(args, cfg: Config) -> int:
                 verify_sample=cfg.verify_sample_pages,
                 work_dir=cfg.work_dir,
             )
-        except PdfPrepError as exc:
+        except (OSError, PdfPrepError) as exc:
             error(str(exc))
             failures += 1
             continue
@@ -242,7 +250,7 @@ def cmd_ocr(args, cfg: Config) -> int:
             pages, engine = ocr.add_text_layer(
                 source, dst, cfg.ocr_languages, cfg.work_dir, cfg.ocr_device
             )
-        except PdfPrepError as exc:
+        except (OSError, RuntimeError, PdfPrepError) as exc:
             error(str(exc))
             failures += 1
             continue
@@ -254,7 +262,7 @@ def cmd_ocr(args, cfg: Config) -> int:
 
 def cmd_translate(args, cfg: Config) -> int:
     sources = _sources(cfg, args.scope)
-    infos, _ = _inspect_all(sources, cfg)
+    infos, skipped = _inspect_all(sources, cfg)
     glossary = ""
     if args.glossary:
         path = Path(args.glossary).expanduser()
@@ -264,7 +272,7 @@ def cmd_translate(args, cfg: Config) -> int:
     provider = build(cfg.llm)
     info(f"provider: {provider.name} · model: {provider.model}")
 
-    failures = 0
+    failures = len(skipped)
     for source in sources:
         doc_info = infos.get(source)
         if doc_info is None:
@@ -290,7 +298,7 @@ def cmd_translate(args, cfg: Config) -> int:
             )
             if engine:
                 result.notes.append(f"OCR text layer added to {ocr_pages} pages ({engine})")
-        except PdfPrepError as exc:
+        except (OSError, RuntimeError, PdfPrepError) as exc:
             error(str(exc))
             failures += 1
             continue
@@ -319,7 +327,7 @@ def cmd_translate(args, cfg: Config) -> int:
 
 def cmd_list(args, cfg: Config) -> int:
     sources = _sources(cfg, args.scope)
-    infos, _ = _inspect_all(sources, cfg)
+    infos, skipped = _inspect_all(sources, cfg, claim=False)
     print()
     print(
         table(
@@ -337,7 +345,7 @@ def cmd_list(args, cfg: Config) -> int:
             ["file", "pages", "size_mb", "type", "sections"],
         )
     )
-    return 0
+    return 1 if skipped else 0
 
 
 def cmd_doctor(args, cfg: Config) -> int:
@@ -345,11 +353,10 @@ def cmd_doctor(args, cfg: Config) -> int:
     checks.append(("python", "pass", sys.version.split()[0]))
     checks.append(("project home", "pass", str(cfg.home)))
     for name, path in (("task dir", cfg.task_dir), ("result dir", cfg.result_dir)):
-        path.mkdir(parents=True, exist_ok=True)
-        probe = path / ".pdfprep-write-test"
         try:
-            probe.write_text("ok", encoding="utf-8")
-            probe.unlink()
+            path.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=path) as probe:
+                probe.write(b"ok")
             checks.append((name, "pass", f"{path} (writable)"))
         except OSError as exc:
             checks.append((name, "fail", f"{path}: {exc}"))
@@ -440,7 +447,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     translate_cmd.add_argument("--lang", required=True, help="target language, e.g. russian")
     translate_cmd.add_argument("--format", choices=translate.FORMATS, default="markdown")
-    translate_cmd.add_argument("--pages", help="page range, e.g. 1-20")
+    translate_cmd.add_argument("--pages", help="N through the end, or an inclusive range N-M")
     translate_cmd.add_argument("--glossary", help="file with protected terms and rules")
     translate_cmd.add_argument("--no-resume", action="store_true", help="ignore the checkpoint")
     translate_cmd.add_argument(
@@ -470,7 +477,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     # Report tables go to stdout, progress to stderr; without this they interleave wrongly
-    sys.stdout.reconfigure(line_buffering=True)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
     try:
         cfg = load(
             task_dir=args.task_dir,
@@ -481,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
             model=args.model,
         )
         return args.func(args, cfg)
-    except PdfPrepError as exc:
+    except (OSError, UnicodeError, PdfPrepError) as exc:
         error(str(exc))
         return 1
     except KeyboardInterrupt:

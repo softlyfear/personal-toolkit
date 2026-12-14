@@ -40,7 +40,7 @@ journalctl --user -u codex-auto-ping -f
 ```
 
 - `next ping … MSK`: the scheduler is waiting.
-- `ping sent … input=… output=… reply: OK`: Codex completed a request.
+- `ping sent … input=… output=…`: Codex completed a request. Raw CLI output is not logged.
 - `attempt … failed`: a temporary failure; up to three attempts, two minutes apart.
 - `login needs attention, no retry`: sign in again with `codex login --device-auth`.
 - `slot missed`: all attempts failed; the next scheduled slot remains active.

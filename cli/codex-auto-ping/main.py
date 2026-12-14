@@ -77,7 +77,8 @@ def check_login(codex: str, env: dict[str, str], cwd: str) -> None:
         check=False,
     )
     # Checking first avoids changing credentials with forced_login_method on an API-key account.
-    if result.returncode != 0 or "Logged in using ChatGPT" not in result.stdout + result.stderr:
+    lines = (result.stdout + "\n" + result.stderr).splitlines()
+    if result.returncode != 0 or "Logged in using ChatGPT" not in (s.strip() for s in lines):
         raise AuthError("a saved ChatGPT login is required; API-key login is not used")
 
 
@@ -128,13 +129,16 @@ def completed_reply(output: str) -> tuple[str, dict]:
             continue
         if not isinstance(event, dict):
             continue
-        if event.get("type") == "item.completed":
+        kind = event.get("type")
+        if kind in ("turn.started", "turn.failed"):
+            reply, usage = "", None
+        elif kind == "item.completed":
             item = event.get("item", {})
             if isinstance(item, dict) and item.get("type") == "agent_message":
                 text = item.get("text")
-                if isinstance(text, str):
-                    reply = text
-        elif event.get("type") == "turn.completed":
+                reply = text if isinstance(text, str) else ""
+                usage = None
+        elif kind == "turn.completed":
             value = event.get("usage")
             usage = value if isinstance(value, dict) else {}
     return (reply, usage) if reply.strip() and usage is not None else ("", {})
@@ -164,19 +168,18 @@ def ping(codex: str, model: str) -> bool:
     except subprocess.TimeoutExpired:
         log.error("codex did not finish within its timeout")
         return False
-    reason = result.stdout + " " + result.stderr
-    if any(marker in reason.casefold() for marker in AUTH_FAILURES):
-        raise AuthError("Codex rejected the saved login")
     reply, usage = completed_reply(result.stdout)
     if result.returncode != 0 or not reply:
-        log.error("ping failed (exit %s): %s", result.returncode, " ".join(reason.split())[-300:])
+        reason = (result.stdout + " " + result.stderr).casefold()
+        if any(marker in reason for marker in AUTH_FAILURES):
+            raise AuthError("Codex rejected the saved login")
+        log.error("ping failed (exit %s, no successful turn)", result.returncode)
         return False
     log.info(
-        "ping sent in %.1fs · input=%s · output=%s · reply: %s",
+        "ping sent in %.1fs · input=%s · output=%s",
         time.monotonic() - started,
-        usage.get("input_tokens", "?"),
-        usage.get("output_tokens", "?"),
-        " ".join(reply.split())[:120],
+        usage["input_tokens"] if isinstance(usage.get("input_tokens"), int) else "?",
+        usage["output_tokens"] if isinstance(usage.get("output_tokens"), int) else "?",
     )
     return True
 

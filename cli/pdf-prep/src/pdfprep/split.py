@@ -8,6 +8,7 @@ Where no such boundary exists the part is flagged in the manifest instead of bei
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -579,16 +580,15 @@ def _lines_outside_fences(lines: list[str]) -> list[str]:
 
 
 def _previous_outputs(result_dir: Path, slug: str) -> list[Path]:
-    patterns = (
-        f"{slug}--part_*.pdf",
-        *(f"{slug}--manifest.{suffix}" for suffix in INDEX_SUFFIXES),
-        f"{slug}--document.md",
-        f"{slug}--[0-9][0-9]_*.md",
-    )
-    found: list[Path] = []
-    for pattern in patterns:
-        found.extend(path for path in result_dir.glob(pattern) if path.is_file())
-    return found
+    prefix = f"{slug}--"
+    fixed = {"document.md", *(f"manifest.{suffix}" for suffix in INDEX_SUFFIXES)}
+    numbered = re.compile(r"(?:part_[0-9]{3,}_[a-z0-9-]+\.pdf|[0-9]{2,}_[a-z0-9-]+\.md)")
+    return [
+        path
+        for path in result_dir.glob(f"{prefix}*")
+        if path.is_file()
+        and ((name := path.name.removeprefix(prefix)) in fixed or numbered.fullmatch(name))
+    ]
 
 
 @contextmanager

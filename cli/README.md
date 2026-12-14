@@ -5,7 +5,7 @@
 
 | Tool                                            | What it does                                                                                            | Install from                | Details                                      |
 | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------- | -------------------------------------------- |
-| [`claude-auto-ping`](claude-auto-ping/)        | Sends Claude Code one short message at four fixed times a day, so each opens a fresh 5-hour window       | wget-piped installer        | [README](claude-auto-ping/README.md)         |
+| [`claude-auto-ping`](claude-auto-ping/)        | Sends Claude Code one short message at four fixed times a day and checks for a reply | wget-piped installer        | [README](claude-auto-ping/README.md)         |
 | [`codex-auto-ping`](codex-auto-ping/) | Sends Codex CLI one short message at the same four MSK slots through a ChatGPT login | wget-piped installer or clone | [README](codex-auto-ping/README.md) |
 | [`pdf-prep`](pdf-prep/)                         | Local PDF toolbox: compress, split into upload-ready parts for a Claude Project, translate               | a clone only                | [README](pdf-prep/README.md)                 |
 
@@ -56,11 +56,13 @@ its four application files; a wget-piped installer downloads them without clonin
 ## Checks
 
 `.opencode/lint.sh` checks every CLI's Python formatting and lint, the Bash installers, and the
-`pdf-prep` pytest suite. `.opencode/RULES.md` applies to the Bash files. Run `codex-auto-ping`'s
-additional Python tests explicitly as documented in its README.
+`pdf-prep` pytest suite. `.opencode/RULES.md` applies to the Bash files. Run the offline ping tests
+separately from the repository root.
 
 ```bash
 uvx ruff format --check
 uvx ruff check
 bash .opencode/lint.sh      # covers cli/*/install.sh
+uv run --locked --project cli/claude-auto-ping --with pytest pytest -q .opencode/testing/claude-auto-ping
+uv run --locked --project cli/codex-auto-ping --with pytest pytest -q .opencode/testing/codex-auto-ping
 ```

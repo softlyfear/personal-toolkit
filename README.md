@@ -10,7 +10,7 @@
 | ---------------------------------------- | ----------------------------------------------------- | ------------------------------------------- |
 | **[`server-scripts/`](server-scripts/)** | VPS hardening, system updates, `svcctl`, xrdp desktops | [README](server-scripts/README.md)          |
 | **[`dev-tools/`](dev-tools/)**           | `devsetup` installer, FastAPI `Makefile` template      | [README](dev-tools/README.md)               |
-| **[`cli/`](cli/)**                       | `claude-auto-ping`, `pdf-prep` — small Python tools    | [README](cli/README.md)                     |
+| **[`cli/`](cli/)**                       | `claude-auto-ping`, `codex-auto-ping`, `pdf-prep`      | [README](cli/README.md)                     |
 | **[`web3/`](web3/)**                     | Cosmos and Ethereum node helpers · unmaintained        | [README](web3/README.md)                    |
 | `.opencode/`                               | OpenCode skills, quality gate, guard tripwire and tests | [RULES.md](.opencode/RULES.md)                |
 
@@ -198,8 +198,8 @@ Full reference — [`cli/README.md`](cli/README.md)
 
 ### claude-auto-ping
 
-Pings Claude Code on a schedule (MSK: `06:00` · `11:01` · `16:02` · `21:03`) — each message opens a new
-5-hour session window. `uv` + venv · no API key · auto-start via a systemd user unit.
+Pings Claude Code on a schedule (MSK: `06:00` · `11:01` · `16:02` · `21:03`) and checks for a reply.
+`uv` + venv · no API key · auto-start via a systemd user unit.
 
 **Install** — as your normal user, never root. Same command twice: the first run installs the tools and
 stops if the Claude CLI is not logged in yet, the second finishes the setup.

@@ -177,6 +177,27 @@ xrdp_scripts() {
   done < <(xrdp_scripts)
 }
 
+@test "restricted xrdp reruns reject a previous open rule or another trusted address" {
+  while read -r script; do
+    for rule in 'allow tcp 3389 0.0.0.0/0 any 0.0.0.0/0 in' 'limit any 3389 ::/0 any ::/0 in' \
+      'allow any any 0.0.0.0/0 any 192.0.2.20 in' 'allow tcp 3380:3390 ::/0 any ::/0 in_eth0' \
+      'allow_log tcp 22,3389 ::/0 any ::/0 profile - in' 'allow tcp 3389 0.0.0.0/0 any 192.0.2.20 in'; do
+      run bash -c 'source "$1"; SUDO=""; cat() { echo "### tuple ### ${rule}"; }
+        rule="$2"; check_rdp_restriction 192.0.2.10' -- "${REPO_ROOT}/${script}" "${rule}"
+      assert_failure 1
+      assert_output --partial 'existing'
+    done
+    run bash -c 'source "$1"; SUDO=""; cat() {
+      echo "### tuple ### allow tcp 3389 0.0.0.0/0 any 192.0.2.10 in"
+      echo "### tuple ### allow tcp 3389 ::/0 any ::/0 out"
+      echo "### tuple ### allow udp 3389 ::/0 any ::/0 in"
+      echo "### tuple ### allow tcp 3300:3388 ::/0 any ::/0 in"
+      echo "### tuple ### allow tcp 80 ::/0 3389 ::/0 in"
+    }; check_rdp_restriction 192.0.2.10' -- "${REPO_ROOT}/${script}"
+    assert_success
+  done < <(xrdp_scripts)
+}
+
 @test "sourcing either script does not execute main" {
   while read -r script; do
     run bash -c "source '${REPO_ROOT}/${script}' && echo SOURCED"

@@ -92,7 +92,7 @@ apt_install() {
 }
 
 pick_interactive() {
-  local selected=()
+  local -n selection="$1"
   local tool=""
   local ans=""
 
@@ -104,11 +104,11 @@ pick_interactive() {
       err "Cannot read your answer from the terminal (end of input or I/O error). Do not redirect the output of this script while it asks questions."
     fi
     if [[ "${ans}" =~ ^[Yy]$ ]]; then
-      selected+=("${tool}")
+      selection+=("${tool}")
     fi
   done
 
-  printf '%s\n' "${selected[@]}"
+  return 0
 }
 
 # =============================================================================
@@ -215,21 +215,19 @@ main() {
   fi
 
   selected=()
-  case "${1:---all}" in
-    "" | --all | all)
+  case "${1---all}" in
+    --all | all)
+      (($# <= 1)) || err "'all' cannot be combined with other arguments"
       selected=("${TOOLS[@]}")
       ;;
     --interactive)
-      # Checked here, not in pick_interactive: that one runs in a process substitution,
-      # where err's exit would only kill the subshell and leave the script exiting 0.
+      (($# == 1)) || err "--interactive cannot be combined with other arguments"
       # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
       if ! tty_is_usable; then
         err "Interactive input requires a TTY. Download first: wget -qO /tmp/install-dev-tools.sh <raw-url> && bash /tmp/install-dev-tools.sh --interactive"
       fi
-      # shellcheck disable=SC2312 # pick_interactive writes the selection to stdout; a read failure is caught by the empty-selection check below
-      while IFS= read -r line; do
-        [[ -n "${line}" ]] && selected+=("${line}")
-      done < <(pick_interactive)
+      # shellcheck disable=SC2310 # abort on input failure, distinct from declining all tools
+      pick_interactive selected || err "Tool selection failed"
       ;;
     -h | --help)
       usage
@@ -245,9 +243,14 @@ main() {
     exit 0
   fi
 
-  tool=""
+  # Validate the entire request before the first package or service change.
   for tool in "${selected[@]}"; do
-    # shellcheck disable=SC2312 # join_spaces cannot fail; it only formats the error message
+    [[ "${tool}" == pg || "${tool}" == postgres ]] && continue
+    # shellcheck disable=SC2310,SC2312 # exact membership check; join_spaces formats the diagnostic
+    list_contains "${tool}" "${TOOLS[@]}" || err "Unknown tool: ${tool}. Allowed: $(join_spaces "${TOOLS[@]}")"
+  done
+
+  for tool in "${selected[@]}"; do
     case "${tool}" in
       git) install_git ;;
       uv) install_uv ;;
@@ -256,7 +259,7 @@ main() {
       docker) install_docker ;;
       compose) install_compose ;;
       gh) install_gh ;;
-      *) err "Unknown tool: ${tool}. Allowed: $(join_spaces "${TOOLS[@]}")" ;;
+      *) err "Missing installer for ${tool}" ;;
     esac
   done
 

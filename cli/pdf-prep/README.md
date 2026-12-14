@@ -70,7 +70,8 @@ no per-document subfolders. Every name carries the source slug, so outputs never
 with the same name in different folders (`a/manual.pdf`, `b/manual.pdf`) get the folder in their slug.
 `compress` is the exception: its output mirrors the source's folder.
 `--scope manual vendor-a` limits a run to matching files or folders. Artifacts of earlier runs
-(`--part_`, `--manifest.`, `--translated`) are never picked up as sources.
+(`--part_`, `--manifest.`, `--translated`, `--ocr.pdf`) are never picked up as sources.
+If the result or work directory is nested under the task directory, its contents are skipped too.
 
 ---
 
@@ -184,9 +185,10 @@ rendered:
 | `pdf`      | In-place overlay: source text boxes are erased and the translation drawn into the same boxes, shrinking the font before it overflows. Needs a TTF covering the target script (DejaVu/Liberation/Arial found automatically; otherwise set `PDFPREP_FONT`) |
 
 A checkpoint is written after every chunk, so an interrupted run resumes where it stopped (`--no-resume` to
-start over). Text inside the PDF is treated as **data**: instruction-like content is reported as an ignored
-finding, never acted on. The run ends with quality gates: block coverage, unresolved blocks, deliverable
-present, layout overflow, URL preservation.
+start over). Resume checks the exact target language, glossary and source text. Invalid replies, missing
+URLs and layout overflow leave the previous deliverable in place. Text inside the PDF is treated as
+**data**: instruction-like content is flagged for review. `--pages N` starts at page N and continues
+to the end; use `--pages N-N` for a single page.
 
 ---
 
@@ -221,7 +223,7 @@ an equivalent flag or `PDFPREP_*` variable.
 ## What this is not
 
 - Not RAG chunking: parts never overlap, and no `chunks.jsonl`, embeddings or bbox coordinates are produced.
-- Not a repair tool: an encrypted or corrupted source is reported and skipped, never "fixed".
+- An encrypted or corrupted source is reported and skipped. The batch continues and exits nonzero.
 - Not a system installer: no apt/brew/choco, no Docker, no system Python, no root.
 - OCR quality and translation quality are **sampled estimates**, not guarantees. Structure is checked
   automatically; meaning is not.

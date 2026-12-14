@@ -45,6 +45,14 @@ setup() {
   done
 }
 
+@test "installer checksums match the shipped scripts" {
+  for pair in svcctl:service-manager sysupdate:update_system_all; do
+    run bash -c 'source "$1"; printf "%s  %s\n" "${EXPECTED_SHA256}" "$2" | sha256sum -c -' \
+      -- "${REPO_ROOT}/server-scripts/install_${pair%:*}.sh" "${REPO_ROOT}/server-scripts/${pair#*:}.sh"
+    assert_success
+  done
+}
+
 @test "both installers fetch from the project's raw.githubusercontent base" {
   for script in install_svcctl install_sysupdate; do
     run bash -c "source '${REPO_ROOT}/server-scripts/${script}.sh'; printf '%s' \"\${BASE_URL}\""

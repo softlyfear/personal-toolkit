@@ -8,7 +8,7 @@ from pathlib import Path
 import pymupdf
 
 from pdfprep.fonts import find_font
-from pdfprep.pdfdoc import text_layer
+from pdfprep.pdfdoc import open_doc, staged_output, text_layer
 from pdfprep.ui import PdfPrepError, info, warn
 
 RENDER_DPI = 200
@@ -223,11 +223,12 @@ def add_text_layer(
     font_name = "ocrfont" if font_path is not None else "helv"
     font = pymupdf.Font(fontfile=str(font_path)) if font_path is not None else pymupdf.Font("helv")
 
-    doc = pymupdf.open(source)
+    doc = open_doc(source)
     try:
         targets = pages_without_text(doc)
         if not targets:
-            doc.save(dst)
+            with staged_output(dst) as target:
+                doc.save(target)
             return 0, ENGINE
         gpu = _use_gpu(device, languages)
         scale = RENDER_DPI / 72.0
@@ -282,7 +283,8 @@ def add_text_layer(
             del pixmap
         # garbage=3 merges duplicate objects and can leave an XObject without /Subtype, which
         # MuPDF then reports as a syntax error on every read; pikepdf compresses this later anyway
-        doc.save(dst, garbage=1, deflate=True)
+        with staged_output(dst) as target:
+            doc.save(target, garbage=1, deflate=True)
         if words == 0:
             warn(f"{source.name}: OCR recognised no text")
         elif pages_with_text < len(targets):

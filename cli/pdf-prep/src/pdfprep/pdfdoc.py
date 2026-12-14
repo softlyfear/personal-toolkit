@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import tempfile
 import unicodedata
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -76,6 +77,15 @@ def source_key(path: Path) -> str:
     return str(path.resolve())
 
 
+@contextlib.contextmanager
+def staged_output(dst: Path):
+    """Publish only a completely written file, even for an in-place replacement."""
+    with tempfile.TemporaryDirectory(dir=dst.parent, prefix=".pdfprep-") as directory:
+        staged = Path(directory) / dst.name
+        yield staged
+        staged.replace(dst)
+
+
 def slug_owner(result_dir: Path, slug: str) -> str | None:
     marker = result_dir / f"{slug}--source"
     if not marker.is_file():
@@ -86,7 +96,13 @@ def slug_owner(result_dir: Path, slug: str) -> str | None:
 
 def claim_slug(result_dir: Path, slug: str, source: Path) -> None:
     result_dir.mkdir(parents=True, exist_ok=True)
-    (result_dir / f"{slug}--source").write_text(source_key(source) + "\n", encoding="utf-8")
+    marker = result_dir / f"{slug}--source"
+    try:
+        with marker.open("x", encoding="utf-8") as handle:
+            handle.write(source_key(source) + "\n")
+    except FileExistsError:
+        if slug_owner(result_dir, slug) != source_key(source):
+            raise PdfPrepError(f"{source.name}: slug {slug!r} is already in use") from None
 
 
 def unique_slugs(paths: list[Path], root: Path, result_dir: Path | None = None) -> dict[Path, str]:
@@ -102,9 +118,22 @@ def unique_slugs(paths: list[Path], root: Path, result_dir: Path | None = None) 
         by_stem.setdefault(slugify(path.stem), []).append(path)
     slugs: dict[Path, str] = {}
     used: set[str] = set()
+    # A scoped rerun must find its old batch name, and vice versa.
+    if result_dir is not None:
+        owners = {}
+        for marker in sorted(result_dir.glob("*--source")):
+            slug = marker.name.removesuffix("--source")
+            if re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
+                used.add(slug)
+                owners.setdefault(slug_owner(result_dir, slug), slug)
+        for path in paths:
+            if (previous := owners.get(source_key(path))) is not None:
+                slugs[path] = previous
     for stem_slug, group in by_stem.items():
         for path in group:
-            if len(group) == 1:
+            if path in slugs:
+                continue
+            if len(group) == 1 and stem_slug not in used:
                 slug = stem_slug
             else:
                 slug = slugify(str(path.relative_to(root).with_suffix("")), limit=60)
@@ -114,30 +143,14 @@ def unique_slugs(paths: list[Path], root: Path, result_dir: Path | None = None) 
             used.add(slug)
             slugs[path] = slug
     if result_dir is not None:
-        for path in paths:
-            slug = slugs[path]
-            owner = slug_owner(result_dir, slug)
-            if not owner or owner == source_key(path):
-                continue
-            qualified = slugify(str(path.relative_to(root).with_suffix("")), limit=60)
-            base, suffix = qualified, 2
-            used.discard(slug)
-            while qualified in used or (
-                (taken := slug_owner(result_dir, qualified)) is not None
-                and taken != source_key(path)
-            ):
-                qualified = f"{base}-{suffix}"
-                suffix += 1
-            used.add(qualified)
-            slugs[path] = qualified
         for path, slug in slugs.items():
             claim_slug(result_dir, slug, path)
     return slugs
 
 
 def is_artifact(path: Path) -> bool:
-    name = path.name
-    return any(marker in name for marker in ARTIFACT_MARKERS)
+    name = path.name.lower()
+    return name.endswith("--ocr.pdf") or any(marker in name for marker in ARTIFACT_MARKERS)
 
 
 def discover(task_dir: Path, scope: list[str] | None = None) -> list[Path]:

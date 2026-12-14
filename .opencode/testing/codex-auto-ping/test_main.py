@@ -115,6 +115,9 @@ def test_no_model_request_is_sent_without_a_chatgpt_login(monkeypatch, status):
         "OK",
         '{"type":"turn.completed"}',
         '{"type":"item.completed","item":null}',
+        "\n".join(reversed(SUCCESS.splitlines())),
+        SUCCESS + '\n{"type":"turn.failed"}',
+        SUCCESS.splitlines()[0] + '\n{"type":"turn.started"}\n{"type":"turn.completed"}',
         response({"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}}),
     ],
 )
@@ -127,6 +130,18 @@ def test_success_uses_the_assistant_message_and_reports_usage():
         "OK",
         {"input_tokens": 100, "output_tokens": 5},
     )
+
+
+def test_failed_ping_does_not_log_raw_cli_output(monkeypatch, caplog):
+    monkeypatch.setattr(ping, "check_login", lambda *_args: None)
+    monkeypatch.setattr(ping, "skills_override", lambda _env: "skills.config=[]")
+    monkeypatch.setattr(
+        ping.subprocess,
+        "run",
+        lambda args, **_kwargs: subprocess.CompletedProcess(args, 1, "", "private-diagnostic"),
+    )
+    assert not ping.ping("codex", "test-model")
+    assert "private-diagnostic" not in caplog.text
 
 
 def test_auth_failures_do_not_retry(monkeypatch):

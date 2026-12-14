@@ -55,7 +55,7 @@ require_preconditions() {
   [[ "${uid}" -ne 0 ]] \
     || err "Run as your normal user, not root: the unit is user-level and the login token lives in \${HOME}/.claude"
 
-  for required_cmd in wget python3 mktemp mv sed stat systemctl loginctl; do
+  for required_cmd in wget python3 mktemp mv sed stat systemctl loginctl timeout; do
     command -v "${required_cmd}" > /dev/null 2>&1 \
       || err "Required command not found: ${required_cmd}"
   done
@@ -148,49 +148,62 @@ sync_dependencies() {
 # A real message is the only way to tell a logged-in CLI from a logged-out one; it doubles as the
 # smoke test. claude -p reports a refusal on stdout, so both streams are captured.
 verify_login() {
-  local output="" status=0 mode="" token=""
-  local -a ping_cmd=(claude -p "hi" --model "${PING_MODEL}" --no-session-persistence)
+  local output="" status=0 mode="" token="" workdir diagnostic
+  local -a ping_cmd=(timeout 300 claude -p "hi" --model "${PING_MODEL}" --no-session-persistence
+    --system-prompt "Reply with one word." --tools "" --strict-mcp-config
+    --disable-slash-commands --setting-sources project)
 
-  if [[ -f "${TOKEN_FILE}" ]]; then
-    mode="$(stat -c '%a' "${TOKEN_FILE}")"
+  if [[ -e "${TOKEN_FILE}" ]]; then
+    [[ -f "${TOKEN_FILE}" ]] || err "${TOKEN_FILE} is not a regular file"
+    mode="$(stat -Lc '%a' "${TOKEN_FILE}")" || err "Cannot inspect ${TOKEN_FILE}"
     # main.py refuses a looser file; failing here beats a unit that fails every slot
     [[ "${mode}" == "600" || "${mode}" == "400" ]] \
       || err "${TOKEN_FILE} has mode ${mode} — run: chmod 600 ${TOKEN_FILE}"
-    token="$(read_token_file "${TOKEN_FILE}")"
+    # shellcheck disable=SC2310 # read_token_file propagates validation and I/O errors
+    token="$(read_token_file "${TOKEN_FILE}")" || err "Cannot read a single token from ${TOKEN_FILE}"
     [[ -n "${token}" ]] || err "${TOKEN_FILE} is empty"
     info "Using the token from ${TOKEN_FILE}"
   fi
 
-  info "Checking the login with one real message — this already opens a session window..."
-  # Through the environment of this one command, not argv: argv is visible in ps.
-  # No empty variable without a file: the saved login must stay the only credential then.
-  if [[ -n "${token}" ]]; then
-    output="$(CLAUDE_CODE_OAUTH_TOKEN="${token}" "${ping_cmd[@]}" < /dev/null 2>&1)" || status=$?
-  else
-    output="$("${ping_cmd[@]}" < /dev/null 2>&1)" || status=$?
-  fi
-  if [[ "${status}" -eq 0 ]]; then
-    ok "Logged in · reply: ${output:0:80}"
+  info "Checking the login with one real message..."
+  workdir="$(mktemp -d)" || err "Cannot create a temporary directory"
+  output="$(
+    cd "${workdir}" || exit 1
+    unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+    if [[ -n "${token}" ]]; then export CLAUDE_CODE_OAUTH_TOKEN="${token}"; fi
+    "${ping_cmd[@]}" < /dev/null 2> diagnostic
+  )" || status=$?
+  diagnostic="$(< "${workdir}/diagnostic")"
+  rm -rf -- "${workdir}" || err "Cannot remove temporary directory"
+  if [[ "${status}" -eq 0 && "${output}" == *[![:space:]]* ]]; then
+    ok "Logged in · reply received"
     return 0
   fi
 
   # A dead login is the one failure the second pass can fix. A timeout, a missing
   # binary or a usage limit must not look like "step 1 succeeded".
   # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
-  if login_failure_is_auth "${output}"; then
-    warn "claude exited ${status}: ${output:0:200}"
+  if login_failure_is_auth "${output} ${diagnostic}"; then
+    warn "claude rejected the login"
     return 1
   fi
-  err "claude login check failed (exit ${status}): ${output:0:200}"
+  err "claude login check failed (exit ${status}, no successful reply)"
 }
 
 # main.py strips the token. A CRLF paste must not be rejected here and accepted there.
 read_token_file() {
-  local token=""
-  token="$(tr -d '\r' < "$1")"
-  token="${token#"${token%%[![:space:]]*}"}"
-  token="${token%"${token##*[![:space:]]}"}"
-  printf '%s' "${token}"
+  python3 - "$1" << 'EOF'
+from pathlib import Path
+import sys
+
+try:
+    token = Path(sys.argv[1]).read_text(encoding="utf-8").strip()
+except (OSError, UnicodeError):
+    sys.exit(1)
+if "\0" in token or any(c.isspace() for c in token):
+    sys.exit(1)
+print(token, end="")
+EOF
 }
 
 login_failure_is_auth() {

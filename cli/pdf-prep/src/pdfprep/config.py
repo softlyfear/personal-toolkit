@@ -7,6 +7,7 @@ flat [llm] keys for that provider only.
 
 from __future__ import annotations
 
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -108,16 +109,26 @@ def _pick(cli, env_name: str, file_value, default):
 
 def _as_int(value, name: str) -> int:
     try:
-        return int(value)
-    except (TypeError, ValueError) as exc:
+        if isinstance(value, bool) or isinstance(value, float) and not value.is_integer():
+            raise ValueError
+        number = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
         raise PdfPrepError(f"{name} must be an integer, got {value!r}") from exc
+    if number < (0 if name == "verify_sample_pages" else 1):
+        raise PdfPrepError(f"Invalid {name}: {number}")
+    if name == "jpeg_quality" and number > 100:
+        raise PdfPrepError("jpeg_quality must be between 1 and 100")
+    return number
 
 
 def _as_float(value, name: str) -> float:
     try:
-        return float(value)
-    except (TypeError, ValueError) as exc:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
         raise PdfPrepError(f"{name} must be a number, got {value!r}") from exc
+    if isinstance(value, bool) or not math.isfinite(number * 1_000_000) or number < 1e-6:
+        raise PdfPrepError(f"{name} must be a finite size of at least one byte")
+    return number
 
 
 def _resolve_llm(data: dict, provider_cli: str | None, model_cli: str | None) -> LlmConfig:
@@ -177,9 +188,17 @@ def load(
     comp = data.get("compress", {}) if isinstance(data.get("compress"), dict) else {}
     ocr = data.get("ocr", {}) if isinstance(data.get("ocr"), dict) else {}
 
-    languages = ocr.get("languages") or ["en", "ru"]
+    languages = ocr.get("languages", ["en", "ru"])
     if isinstance(languages, str):
         languages = [languages]
+    if (
+        not isinstance(languages, list)
+        or not languages
+        or not all(isinstance(s, str) and s.strip() for s in languages)
+    ):
+        raise PdfPrepError("ocr.languages must contain language names")
+    if not isinstance(ocr.get("enabled", True), bool):
+        raise PdfPrepError("ocr.enabled must be true or false")
 
     return Config(
         home=home,

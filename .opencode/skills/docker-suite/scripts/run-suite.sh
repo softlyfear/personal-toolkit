@@ -37,7 +37,10 @@ is_known_suite() {
 
 remove_driver_image() {
   [[ -n ${DRIVER_TAG} ]] || return 0
-  docker rmi "${DRIVER_TAG}" > /dev/null 2>&1 || true
+  # On SIGTERM the Docker client can exit before the driver's EXIT trap has
+  # finished. Wait for that specific --rm container before removing its tag.
+  docker wait "${DRIVER_TAG/:/-}" > /dev/null 2>&1 || true
+  docker rmi "${DRIVER_TAG}" > /dev/null || err "Could not remove driver image ${DRIVER_TAG}"
 }
 
 main() {
@@ -45,6 +48,7 @@ main() {
   local suite="$1" filter="${2:-}"
   # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
   is_known_suite "${suite}" || usage_error
+  [[ "${suite}" == own-script || -z "${filter}" ]] || err "Only own-script supports scenario filters"
 
   command -v docker > /dev/null || err "docker is not installed"
   docker info > /dev/null 2>&1 || err "the Docker daemon is not reachable (Docker Desktop not running?)"
@@ -59,20 +63,16 @@ main() {
   local images_dir=".opencode/testing/${suite}/images"
   [[ -f "${images_dir}/driver.Dockerfile" ]] || err "${images_dir}/driver.Dockerfile not found"
 
-  DRIVER_TAG="${suite}-test-driver"
-  if [[ "${suite}" == "own-script" ]]; then
-    DRIVER_TAG+=":run-${BASHPID}-${RANDOM}-${RANDOM}"
-  fi
-  trap remove_driver_image EXIT
+  DRIVER_TAG="${suite}-test-driver:run-${BASHPID}-${RANDOM}-${RANDOM}"
 
   info "building ${DRIVER_TAG}"
   docker build --quiet -t "${DRIVER_TAG}" -f "${images_dir}/driver.Dockerfile" "${images_dir}" > /dev/null
+  trap remove_driver_image EXIT
 
   info "running the ${suite} suite${filter:+ (filter: ${filter})}"
   # MSYS_NO_PATHCONV stops Git Bash from rewriting the -v paths; a no-op elsewhere.
-  MSYS_NO_PATHCONV=1 docker run --rm \
+  MSYS_NO_PATHCONV=1 docker run --rm --name "${DRIVER_TAG/:/-}" \
     -e HOST_REPO_PATH="${repo}" \
-    -e FULL_CLEAN=1 \
     -e SCENARIO_FILTER="${filter}" \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v "${repo}:/work/repo:ro" \

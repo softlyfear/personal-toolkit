@@ -189,6 +189,11 @@ sudo /usr/local/sbin/hardening-confirm
 
 The timer is restarted at every prompt and again just before the summary, so time spent answering questions
 does not eat the window. The printed "test in a new terminal" warning is advice — *this* is the recovery.
+Another run refuses to overwrite a pending timer or a leftover recovery snapshot. Confirm working access
+before resolving the previous run. An incomplete automatic restore retains the recovery archive.
+If the immediate rollback cannot restore SSH or UFW, it leaves the armed timer in place.
+A key already restricted by `authorized_keys` options is not duplicated
+without restrictions: review that entry or use another key.
 
 > ⚠️ RISK: a hardening run changes the SSH port, the auth method and the firewall in one pass, so a mistake
 > ends remote access. Rollback: keep the current session open and test a new one before closing it, or run
@@ -313,13 +318,15 @@ Two prompts: the new sudo username (`root` rejected — PAM would refuse the ses
 trusted IPv4. With an IP the rule becomes `ufw allow from <ip> to any port 3389 proto tcp`; empty means
 `3389/tcp` open to the world, and the script says so with a warning. The user is created with
 `--disabled-password` followed by an interactive `passwd`, so the RDP password never appears in argv.
+When restricting RDP, a conflicting saved UFW allow or limit stops setup. Review `sudo ufw show added`
+and resolve the conflict before retrying. Existing system accounts cannot be promoted to desktop users.
 
 > ⚠️ RISK: enabling UFW with a wrong SSH rule, or restarting xrdp, ends the current remote session.
 > Rollback: from a second open SSH session or the provider's console run `sudo ufw disable`, or
 > `sudo systemctl start xrdp`.
 
-Note that these scripts leave a blanket `ALLOW 22/tcp` behind. `configuring_server.sh` recognises that
-specific rule as its own and removes it without asking.
+If these scripts add a blanket `ALLOW 22/tcp`, `configuring_server.sh` recognises that specific rule
+as its own and removes it without asking when switching SSH to another port.
 
 ---
 

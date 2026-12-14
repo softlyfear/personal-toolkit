@@ -97,7 +97,7 @@ prompt_new_user() {
       warn "Invalid username. Use a-z, 0-9, _, - (try again ${attempt}/${max_attempts}):"
     fi
     read_tty raw
-    raw="$(printf '%s' "${raw}" | LC_ALL=C tr -cd '[:alnum:]_-' | tr '[:upper:]' '[:lower:]')"
+    raw="${raw,,}"
     NEW_USER="${raw:-admin}"
 
     # This script denies root in PAM_XRDP_SESMAN; accepting it here would configure
@@ -175,6 +175,7 @@ ensure_ssh_ufw_rule() {
   if ! [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || ((ssh_port > 65535)); then
     err "Could not safely determine the SSH port; set it via SSH_PORT"
   fi
+  [[ "${ssh_port}" != "${RDP_PORT}" ]] || err "SSH and RDP cannot share port ${RDP_PORT}/tcp"
 
   # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
   if ! ${SUDO} ufw status numbered 2> /dev/null | ufw_has_open_ssh_rule "${ssh_port}"; then
@@ -189,6 +190,9 @@ ensure_sudo_user() {
   local user_home=""
 
   if id "${NEW_USER}" &> /dev/null; then
+    local uid
+    uid="$(id -u "${NEW_USER}")"
+    ((uid >= 1000 && uid != 65534)) || err "Refusing to grant sudo to system account ${NEW_USER}"
     warn "User ${NEW_USER} already exists — skipping creation"
   else
     ${SUDO} adduser --gecos "" --disabled-password "${NEW_USER}"
@@ -196,9 +200,11 @@ ensure_sudo_user() {
     ok "User ${NEW_USER} created"
   fi
 
-  ${SUDO} usermod -aG sudo "${NEW_USER}"
   user_home="$(getent passwd "${NEW_USER}" | cut -d: -f6)"
-  [[ -n "${user_home}" ]] || err "Home directory not found for ${NEW_USER}"
+  if [[ "${user_home}" != /* ]] || ! ${SUDO} runuser -u "${NEW_USER}" -- test -w "${user_home}"; then
+    err "No writable home directory for ${NEW_USER}"
+  fi
+  ${SUDO} usermod -aG sudo "${NEW_USER}"
   NEW_USER_HOME="${user_home}"
 }
 
@@ -212,19 +218,41 @@ prompt_rdp_source_ip() {
   RDP_SOURCE_IP="$(sanitize_ipv4_input "${raw}")"
 }
 
+# UFW's saved tuples include both address families and expanded application
+# ports even when inactive. Adding a narrow allow never revokes an older grant.
+rdp_conflicts() {
+  awk -v trusted="$1" -v port="${RDP_PORT}" '
+    /^### tuple ### / && $4 ~ /^(allow|limit)(_|$)/ && ($5 == "tcp" || $5 == "any") {
+      direction = ($10 ~ /^(in|out)(_|$)/ ? $10 : $12)
+      if (direction !~ /^in(_|$)/ || $9 == trusted || $9 == trusted "/32") next
+      n = split($6, ports, ",")
+      for (i = 1; i <= n; i++) {
+        split(ports[i], bounds, ":")
+        if (ports[i] == "any" || ports[i] == port || (bounds[1] <= port && port <= bounds[2])) print $6
+      }
+    }'
+}
+
+check_rdp_restriction() {
+  local conflicts
+  # shellcheck disable=SC2310 # pipefail also rejects unreadable rules
+  conflicts="$(${SUDO} cat /etc/ufw/user.rules /etc/ufw/user6.rules | rdp_conflicts "$1")" \
+    || err "Cannot inspect saved UFW rules"
+  [[ -z "${conflicts}" ]] || err "An existing UFW rule also allows RDP. Review 'ufw show added' before restricting access to $1."
+}
+
 configure_xfce_session() {
   local user_home="${NEW_USER_HOME:-$(getent passwd "${NEW_USER}" | cut -d: -f6)}"
 
-  printf '%s\n' 'startxfce4' | ${SUDO} tee "${user_home}/.xsession" > /dev/null
-  ${SUDO} tee "${user_home}/.xsessionrc" > /dev/null << 'EOF'
+  printf '%s\n' 'startxfce4' | ${SUDO} runuser -u "${NEW_USER}" -- tee "${user_home}/.xsession" > /dev/null
+  ${SUDO} runuser -u "${NEW_USER}" -- tee "${user_home}/.xsessionrc" > /dev/null << 'EOF'
 export XAUTHORITY=${HOME}/.Xauthority
 export XDG_CURRENT_DESKTOP=XFCE
 EOF
-  ${SUDO} chown "${NEW_USER}:${NEW_USER}" "${user_home}/.xsession" "${user_home}/.xsessionrc"
 }
 
 disable_root_xrdp_login() {
-  if [[ -f "${PAM_XRDP_SESMAN}" ]] && grep -qF "${PAM_ROOT_DENY}" "${PAM_XRDP_SESMAN}"; then
+  if [[ -f "${PAM_XRDP_SESMAN}" ]] && grep -qxF "${PAM_ROOT_DENY}" "${PAM_XRDP_SESMAN}"; then
     warn "Root xrdp login already disabled in ${PAM_XRDP_SESMAN}"
     return 0
   fi
@@ -256,13 +284,16 @@ main() {
   info "Configuring UFW (RDP port ${RDP_PORT}/tcp)..."
   wait_for_dpkg_lock
   ${SUDO} apt-get install -y ufw
-  ensure_ssh_ufw_rule
   prompt_rdp_source_ip
   if [[ -n "${RDP_SOURCE_IP:-}" ]]; then
     # shellcheck disable=SC2310 # predicate; its return code is handled by this conditional
     if ! valid_ipv4 "${RDP_SOURCE_IP}"; then
       err "Invalid IPv4 address for RDP restriction: ${RDP_SOURCE_IP}"
     fi
+    check_rdp_restriction "${RDP_SOURCE_IP}"
+  fi
+  ensure_ssh_ufw_rule
+  if [[ -n "${RDP_SOURCE_IP}" ]]; then
     ${SUDO} ufw allow from "${RDP_SOURCE_IP}" to any port "${RDP_PORT}" proto tcp
     ok "UFW rule added: ${RDP_SOURCE_IP} -> ${RDP_PORT}/tcp"
   else

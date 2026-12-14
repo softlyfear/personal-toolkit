@@ -99,6 +99,7 @@ main() {
 
   targets=()
   if [[ "${1:-}" == "all" ]]; then
+    (($# == 1)) || err "'all' must be the only service argument"
     targets=("${ALLOWED_SERVICES[@]}")
   else
     for raw in "$@"; do
