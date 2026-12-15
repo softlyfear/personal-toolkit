@@ -125,7 +125,9 @@ script.** It fixes the prologue (`set -euo pipefail` + `IFS=$'\n\t'`), quoting, 
 stdout-vs-stderr, traps, naming, the suppression policy, and the tooling set (shellcheck, shfmt,
 bats-core, shellharden, checkbashisms — nothing else).
 
-Run the gate before considering any change done:
+Use task-relevant checks while working: `shfmt`/`shellcheck` and affected bats tests for Bash
+changes; `ruff` and the affected pytest suite for `cli/` changes. Run the full gate once on the
+final changes before committing or declaring the task done:
 
 ```bash
 bash .opencode/lint.sh
@@ -137,7 +139,8 @@ It executes, in this order and stopping at the first failure: `shfmt -i 2 -ci -b
 torch): a plain `uv run` would re-sync the launcher's `.venv` away from its GPU build. Config lives in `.shellcheckrc` (`enable=all`),
 `.editorconfig`, `.gitattributes`. The file list comes from `git ls-files --cached --others`, so a
 newly created script is checked before it is ever staged. The only exclusion is the vendored
-`.opencode/testing/unit/test_helper/`; `web3/` is included.
+`.opencode/testing/unit/test_helper/`; `web3/` is included. Reuse results when code and
+configuration are unchanged.
 
 **Commit gate.** OpenCode does not run `guard.sh`, so the tripwire is not enforced automatically:
 run `bash .opencode/lint.sh` before committing. `guard.sh`, when run, denies a `git commit` while
@@ -148,24 +151,16 @@ tripwire; they are not a substitute for asking. The check is a tripwire, not a s
 it looks at the working tree, not only staged files. `.github/workflows/gate.yml` runs the same
 gate on every push; tool hashes and action commits remain pinned there.
 
-Two things that are easy to get wrong and are already documented in `.opencode/RULES.md`:
-
-- **Suppressions.** Never global in `.shellcheckrc`. Per-line `# shellcheck disable=SCxxxx # reason`
-  with the reason on the same line. ShellCheck rejects a directive in front of `elif`, a `case`
-  branch, or a closing `}`/`done` (SC1123/SC1124) — there it goes in front of the enclosing
-  compound command.
-- **`IFS=$'\n\t'` has teeth.** `read -a` splits on `IFS`, so parsing space-separated values such as
-  `SSH_CONNECTION` needs an explicit `IFS=' ' read -r -a ...` on that command. Sourcing a script
-  from bats leaks its `IFS` into the runner and makes failing tests vanish from the report —
-  `.opencode/testing/unit/helper.bash` restores the default.
+The detailed Bash rules and gotchas (suppressions, `IFS`, traps) live in `.opencode/RULES.md`;
+follow that file rather than repeating them here.
 
 ### Library docs: Context7
 
-Use the available Context7 tools to check third-party APIs that change between releases,
-including PyMuPDF, pikepdf, EasyOCR, torch and uv, and before version bumps. Discover the tools in
-the current session. If unavailable, use official version-matched documentation and report
-any verification limitation. Do not add a duplicate server
-when Context7 is already available through an app or plugin.
+Use Context7 when a task depends on uncertain or version-sensitive third-party APIs (for example
+PyMuPDF, pikepdf, EasyOCR, torch, uv), including before version bumps; skip it when existing
+project evidence already answers the question. If unavailable, use official version-matched
+documentation and report any verification limitation. Do not add a duplicate server when
+Context7 is already available through an app or plugin.
 
 ### Main-guard: every shipped script is sourceable
 
