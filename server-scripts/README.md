@@ -4,7 +4,7 @@
 > and executed in one line — no clone, no shared library, no config file.
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/<script>.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/<script>.sh)
 ```
 
 | Script                                            | What it is for                                                          | Privileges              |
@@ -45,16 +45,16 @@ key-authenticated sudo user, a closed firewall and no root SSH.
 
 ```bash
 # port 2244, all prompts
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/configuring_server.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/configuring_server.sh)
 
 # custom port
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/configuring_server.sh) 2255
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/configuring_server.sh) 2255
 
 # user and password without prompts
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/configuring_server.sh) --user softly --password-file /root/.new-user-pass
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/configuring_server.sh) --user softly --password-file /root/.new-user-pass
 
 # custom port + auto-revert if you lose access
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/configuring_server.sh) 2255 --confirm-window 10
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/configuring_server.sh) 2255 --confirm-window 10
 ```
 
 ## Flags
@@ -258,10 +258,10 @@ Ends with a reboot notice if `/var/run/reboot-required` exists.
 
 ```bash
 # one-time
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/update_system_all.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/update_system_all.sh)
 
 # install the global command, then run: sysupdate
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/install_sysupdate.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/install_sysupdate.sh)
 ```
 
 The installer downloads `update_system_all.sh`, compares its SHA256 against a pinned `EXPECTED_SHA256`, runs
@@ -276,7 +276,7 @@ A deliberately small `systemctl` wrapper: the action must be one of
 the whole point of the script.
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/install_svcctl.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/install_svcctl.sh)
 
 svcctl status all
 svcctl start postgresql
@@ -308,7 +308,7 @@ The same script twice, differing only in the desktop: `ubuntu-gnome-desktop` wit
 a small VPS.
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/add_xfce_xrdp.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/add_xfce_xrdp.sh)
 ```
 
 **Order of operations, and it matters:** system update → install UFW → *make sure the current SSH port stays

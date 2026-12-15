@@ -2,7 +2,7 @@
 
 > Bash utilities for **Ubuntu (latest LTS)** — fetched and run straight from GitHub, no clone required.
 
-**Author:** [user](https://github.com/user)
+**Author:** [softlyfear](https://github.com/softlyfear)
 
 ## What's inside
 
@@ -18,16 +18,16 @@
 
 ```bash
 # Harden a fresh VPS
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/configuring_server.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/configuring_server.sh)
 
 # Update everything (apt + snap + flatpak)
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/update_system_all.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/update_system_all.sh)
 
 # Install dev tools
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/dev-tools/install-dev-tools.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/dev-tools/install-dev-tools.sh)
 
 # Add a remote desktop (XFCE)
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/add_xfce_xrdp.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/add_xfce_xrdp.sh)
 ```
 
 ## Contributing
@@ -72,7 +72,7 @@ Full reference — [`server-scripts/README.md`](server-scripts/README.md)
 **Install**
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/configuring_server.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/configuring_server.sh)
 ```
 
 Default port `2244/tcp`. Custom port, `--user`, `--password-file`, `--confirm-window` and the rest —
@@ -111,10 +111,10 @@ sudo -i
 
 ```bash
 # one-time
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/update_system_all.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/update_system_all.sh)
 
 # install global command
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/install_sysupdate.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/install_sysupdate.sh)
 sysupdate
 ```
 
@@ -125,7 +125,7 @@ sysupdate
 `svcctl` — wrapper for `postgresql` and `docker`.
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/install_svcctl.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/install_svcctl.sh)
 
 svcctl status all
 svcctl start postgresql
@@ -141,10 +141,10 @@ During setup you can optionally restrict RDP access to a trusted source IP.
 
 ```bash
 # GNOME
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/add_gnome_xrdp.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/add_gnome_xrdp.sh)
 
 # XFCE — lighter
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/server-scripts/add_xfce_xrdp.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/server-scripts/add_xfce_xrdp.sh)
 ```
 
 ---
@@ -158,7 +158,7 @@ Full reference — [`dev-tools/README.md`](dev-tools/README.md)
 Packages: `git` · `uv` · `make` · `docker` · `postgresql` · `compose` · `gh`
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/dev-tools/install-dev-tools.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/dev-tools/install-dev-tools.sh)
 ```
 
 Installs everything by default. Selected tools and `--interactive` —
@@ -169,7 +169,7 @@ Installs everything by default. Selected tools and `--interactive` —
 Copy into your project — `uv`, ruff, tests, migrations, Docker.
 
 ```bash
-wget -O Makefile https://raw.githubusercontent.com/user/personal-toolkit/main/dev-tools/Makefile
+wget -O Makefile https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/dev-tools/Makefile
 make help
 ```
 
@@ -205,7 +205,7 @@ Pings Claude Code on a schedule (MSK: `06:00` · `11:01` · `16:02` · `21:03`) 
 stops if the Claude CLI is not logged in yet, the second finishes the setup.
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/cli/claude-auto-ping/install.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/cli/claude-auto-ping/install.sh)
 ```
 
 Details — [`cli/claude-auto-ping/README.md`](cli/claude-auto-ping/README.md)
@@ -216,7 +216,7 @@ Pings Codex CLI at the same four MSK slots through your ChatGPT login. `uv` + ve
 systemd user unit · ephemeral requests with reduced context.
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/cli/codex-auto-ping/install.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/cli/codex-auto-ping/install.sh)
 ```
 
 If asked to sign in, run `codex login --device-auth` and repeat the installer.
