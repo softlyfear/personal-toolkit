@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -142,6 +143,33 @@ def test_failed_ping_does_not_log_raw_cli_output(monkeypatch, caplog):
     )
     assert not ping.ping("codex", "test-model")
     assert "private-diagnostic" not in caplog.text
+    assert "ping failed" in caplog.text and "no completed reply" in caplog.text
+
+
+def test_usage_limit_raises_with_reset_time_and_hides_raw_diagnostic(monkeypatch, caplog):
+    monkeypatch.setattr(ping, "check_login", lambda *_args: None)
+    monkeypatch.setattr(ping, "skills_override", lambda _env: "skills.config=[]")
+    limit_output = response(
+        {"type": "error", "message": "private-diagnostic usage limit"},
+        {
+            "type": "turn.failed",
+            "error": {
+                "message": (
+                    "You’ve hit your usage limit. private-diagnostic "
+                    "try again at Dec 19th, 2026 7:16 AM."
+                )
+            },
+        },
+    )
+    monkeypatch.setattr(
+        ping.subprocess,
+        "run",
+        lambda args, **_kwargs: subprocess.CompletedProcess(args, 1, limit_output, ""),
+    )
+    with pytest.raises(ping.UsageLimitError) as error:
+        ping.ping("codex", "test-model")
+    assert error.value.reset == "Dec 19th, 2026 7:16 AM"
+    assert "private-diagnostic" not in caplog.text
 
 
 def test_auth_failures_do_not_retry(monkeypatch):
@@ -155,6 +183,33 @@ def test_auth_failures_do_not_retry(monkeypatch):
     monkeypatch.setattr(ping, "sleep_until", lambda _target: pytest.fail("must not retry auth"))
     assert not ping.ping_with_retry("codex", "test-model")
     assert len(calls) == 1
+
+
+def test_usage_limit_does_not_retry_and_reports_reset_time(monkeypatch, caplog):
+    calls = []
+
+    def failed(*args):
+        calls.append(args)
+        raise ping.UsageLimitError("Dec 19th, 2026 7:16 AM")
+
+    monkeypatch.setattr(ping, "ping", failed)
+    monkeypatch.setattr(ping, "sleep_until", lambda _target: pytest.fail("must not retry limit"))
+    assert not ping.ping_with_retry("codex", "test-model")
+    assert len(calls) == 1
+    assert "usage limit reached, no retry (try again at Dec 19th, 2026 7:16 AM)" in caplog.text
+
+
+def test_once_usage_limit_clearly_reports_login_works(monkeypatch, caplog):
+    def failed(*_args):
+        raise ping.UsageLimitError("Dec 19th, 2026 7:16 AM")
+
+    monkeypatch.setattr(ping, "setup_logging", lambda: None)
+    monkeypatch.setattr(ping, "ping", failed)
+    monkeypatch.setattr(sys, "argv", ["main.py", "--once"])
+    assert ping.main() == 1
+    assert "usage limit reached" in caplog.text
+    assert "the ChatGPT login works" in caplog.text
+    assert "try again at Dec 19th, 2026 7:16 AM" in caplog.text
 
 
 def test_transient_failure_retries_with_a_limit(monkeypatch):

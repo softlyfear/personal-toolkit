@@ -28,8 +28,11 @@ See the [official authentication guide](https://learn.chatgpt.com/docs/auth).
 
 The installer checks the login, copies or downloads only four application files, sends one real test
 ping, and then installs and starts the service. It enables linger and checks the service and schedule.
+The Codex CLI installer runs non-interactively, so it does not open the interactive TUI mid-install.
 If a logged-in account cannot complete the test request, setup fails before installing the unit.
-An API-key login is rejected; the tool never falls back to API billing.
+A reported usage limit means the ChatGPT login works but pings cannot be sent until the printed reset
+time; re-run the installer after that. An API-key login is rejected; the tool never falls back to API
+billing.
 
 ## Check it
 
@@ -41,7 +44,9 @@ journalctl --user -u codex-auto-ping -f
 
 - `next ping … MSK`: the scheduler is waiting.
 - `ping sent … input=… output=…`: Codex completed a request. Raw CLI output is not logged.
-- `attempt … failed`: a temporary failure; up to three attempts, two minutes apart.
+- `usage limit reached, no retry …`: the login works, but the ChatGPT usage limit blocks pings until
+  the printed reset time; nothing is retried.
+- `ping failed …`: another temporary failure; up to three attempts, two minutes apart.
 - `login needs attention, no retry`: sign in again with `codex login --device-auth`.
 - `slot missed`: all attempts failed; the next scheduled slot remains active.
 
