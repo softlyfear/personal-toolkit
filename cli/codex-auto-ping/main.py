@@ -7,6 +7,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -51,11 +52,35 @@ AUTH_FAILURES = (
     "please login",
     "sign in again",
 )
+LIMIT_FAILURES = (
+    "usage limit",
+    "rate limit",
+    "quota exceeded",
+    "out of credits",
+    "spend cap",
+    "too many requests",
+)
+RESET_PATTERN = re.compile(r"(?:try again at|resets? (?:at|on))\s+([^.\n]+)", re.IGNORECASE)
 log = logging.getLogger("codex_auto_ping")
 
 
 class AuthError(Exception):
     """A ChatGPT login needs user attention; retries cannot supply one."""
+
+
+class UsageLimitError(Exception):
+    """The ChatGPT usage limit is reached; retries cannot succeed before it resets."""
+
+    def __init__(self, reset: str = "") -> None:
+        super().__init__(reset)
+        self.reset = reset
+
+
+def usage_limit_reset(text: str) -> str:
+    match = RESET_PATTERN.search(text)
+    if match is None:
+        return ""
+    return " ".join(match.group(1).split())[:80]
 
 
 def codex_env() -> dict[str, str]:
@@ -170,10 +195,17 @@ def ping(codex: str, model: str) -> bool:
         return False
     reply, usage = completed_reply(result.stdout)
     if result.returncode != 0 or not reply:
-        reason = (result.stdout + " " + result.stderr).casefold()
+        output = result.stdout + "\n" + result.stderr
+        reason = output.casefold()
         if any(marker in reason for marker in AUTH_FAILURES):
             raise AuthError("Codex rejected the saved login")
-        log.error("ping failed (exit %s, no successful turn)", result.returncode)
+        if any(marker in reason for marker in LIMIT_FAILURES):
+            raise UsageLimitError(usage_limit_reset(output))
+        log.error(
+            "ping failed in %.1fs (exit %s, no completed reply)",
+            time.monotonic() - started,
+            result.returncode,
+        )
         return False
     log.info(
         "ping sent in %.1fs · input=%s · output=%s",
@@ -218,6 +250,10 @@ def setup_logging() -> None:
         log.warning("file logging off (%s): %s", LOG_PATH, file_error)
 
 
+def limit_detail(exc: UsageLimitError) -> str:
+    return f" (try again at {exc.reset})" if exc.reset else ""
+
+
 def ping_with_retry(codex: str, model: str) -> bool:
     for attempt in range(1, ATTEMPTS + 1):
         try:
@@ -225,6 +261,9 @@ def ping_with_retry(codex: str, model: str) -> bool:
                 return True
         except AuthError as exc:
             log.error("login needs attention, no retry: %s · run `codex login --device-auth`", exc)
+            return False
+        except UsageLimitError as exc:
+            log.error("usage limit reached, no retry%s · ping not sent", limit_detail(exc))
             return False
         if attempt < ATTEMPTS:
             log.warning("attempt %s/%s failed, retrying in %ss", attempt, ATTEMPTS, RETRY_DELAY_S)
@@ -244,6 +283,12 @@ def main() -> int:
             return 0 if ping(args.codex, args.model) else 1
         except AuthError as exc:
             log.error("login needs attention: %s · run `codex login --device-auth`", exc)
+            return 1
+        except UsageLimitError as exc:
+            log.error(
+                "usage limit reached%s · the ChatGPT login works, but the ping was not sent",
+                limit_detail(exc),
+            )
             return 1
     log.info("start · model=%s · auth: ChatGPT · MSK slots: %s", args.model, ", ".join(SLOTS))
     while True:

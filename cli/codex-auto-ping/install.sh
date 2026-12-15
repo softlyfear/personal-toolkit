@@ -101,8 +101,9 @@ ensure_codex() {
     ok "Codex CLI already present"
     return 0
   fi
+  # The upstream installer would otherwise offer to open the interactive TUI and block this script.
   # shellcheck disable=SC2310 # predicate; its return code is handled by set -e in the caller chain
-  install_from_url "https://chatgpt.com/codex/install.sh" "codex"
+  CODEX_NON_INTERACTIVE=1 install_from_url "https://chatgpt.com/codex/install.sh" "codex"
   command -v codex > /dev/null 2>&1 || err "codex is still not on PATH after install"
   ok "Codex CLI installed"
 }
@@ -181,8 +182,8 @@ smoke_test() {
   codex_bin="$(command -v codex)"
   info "Sending one real ping through the ChatGPT login..."
   (cd "${app_dir}" && uv run --locked main.py --once --codex "${codex_bin}") \
-    || err "The test ping failed; no unit was installed. See the error above and re-run."
-  ok "Test ping passed"
+    || err "The test ping failed; no service was installed. Fix the reason above and re-run."
+  ok "Test ping passed — Codex replied through the ChatGPT login"
 }
 
 # =============================================================================
