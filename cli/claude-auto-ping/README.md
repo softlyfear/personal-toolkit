@@ -16,7 +16,7 @@ Log in to the server over SSH as your **normal user, not root**.
 **1. Run the installer.**
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/cli/claude-auto-ping/install.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/cli/claude-auto-ping/install.sh)
 ```
 
 On the first run it installs the Claude CLI and `uv`. Then it stops with a message asking for a login.
@@ -42,7 +42,7 @@ Paste the token, press **Enter**, then **Ctrl-D**.
 **3. Run the same installer command again.**
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/cli/claude-auto-ping/install.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/cli/claude-auto-ping/install.sh)
 ```
 
 It sends a test message, sets up the background service and checks it. A successful run ends like this:

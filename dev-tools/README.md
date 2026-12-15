@@ -16,18 +16,18 @@ fatal; a non-`ubuntu` `/etc/os-release` `ID` only warns. Needs root or `sudo`.
 
 ```bash
 # everything
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/dev-tools/install-dev-tools.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/dev-tools/install-dev-tools.sh)
 
 # only these two
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/dev-tools/install-dev-tools.sh) git uv
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/dev-tools/install-dev-tools.sh) git uv
 
 # Docker Compose and GitHub CLI
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/dev-tools/install-dev-tools.sh) compose gh
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/dev-tools/install-dev-tools.sh) compose gh
 
 # ask y/N per tool
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/dev-tools/install-dev-tools.sh) --interactive
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/dev-tools/install-dev-tools.sh) --interactive
 
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/dev-tools/install-dev-tools.sh) --help
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/dev-tools/install-dev-tools.sh) --help
 ```
 
 No argument means `--all`. `postgres` and `pg` are accepted as aliases for `postgresql`; an unknown name
@@ -73,7 +73,7 @@ optionally `alembic` / `docker compose` **in the target project** — none of th
 repository.
 
 ```bash
-wget -O Makefile https://raw.githubusercontent.com/user/personal-toolkit/main/dev-tools/Makefile
+wget -O Makefile https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/dev-tools/Makefile
 make help
 ```
 

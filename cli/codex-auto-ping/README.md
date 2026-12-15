@@ -11,7 +11,7 @@ a successful ping does not prove that a new usage window started or change subsc
 Run as your normal user on the machine that will send the pings:
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/cli/codex-auto-ping/install.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/cli/codex-auto-ping/install.sh)
 ```
 
 If Codex is not signed in through ChatGPT, the installer stops successfully before installing a service.

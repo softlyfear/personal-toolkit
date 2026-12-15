@@ -5,7 +5,7 @@
 # Two steps, same command: step 1 installs uv and the Codex CLI and checks the login; if the CLI is
 # not logged in it stops there (exit 0) and tells you to run `codex login`. Re-running does step 2.
 #
-# Usage:  bash <(wget -qO- https://raw.githubusercontent.com/user/personal-toolkit/main/cli/codex-auto-ping/install.sh)
+# Usage:  bash <(wget -qO- https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/cli/codex-auto-ping/install.sh)
 #         CODEX_AUTO_PING_DIR=/opt/ping bash <(wget -qO- ...)   # install somewhere else
 # Requires: wget, python3, a systemd user session; never root
 # Uninstall: systemctl --user disable --now codex-auto-ping
@@ -19,7 +19,7 @@ IFS=$'\n\t'
 # Constants
 # =============================================================================
 
-readonly RAW_BASE="https://raw.githubusercontent.com/user/personal-toolkit/main/cli/codex-auto-ping"
+readonly RAW_BASE="https://raw.githubusercontent.com/softlyfear/personal-toolkit/main/cli/codex-auto-ping"
 readonly UNIT_NAME="codex-auto-ping.service"
 readonly LOCAL_BIN="${HOME}/.local/bin"
 readonly UNIT_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
