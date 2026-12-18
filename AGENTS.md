@@ -47,7 +47,7 @@ This is the repository workflow chosen by the user, who works alone and reviews 
 before publication. It does not override applicable platform instructions.
 
 **One finished task, one commit.** Never intermediate or fix-up commits splitting
-one task; run `bash .opencode/lint.sh` before committing.
+one task.
 
 ## Language convention
 
@@ -60,9 +60,7 @@ Do not duplicate instructions or skills that OpenCode already discovers.
 
 - `.opencode/skills/` holds project skills, including the Docker suite runner.
 - `.opencode/RULES.md`, `.opencode/lint.sh` and `.opencode/testing/` are the quality gate and tests.
-- `.opencode/hooks/guard.sh` is the tripwire, run by its unit tests. OpenCode does not call it;
-  run `bash .opencode/lint.sh` before committing. This repository had no MCP servers to transfer;
-  do not add one unless a task needs it.
+- Add an MCP server only when a task needs one.
 
 ## Critical constraint: scripts are curl/wget-piped, not cloned
 
@@ -142,9 +140,9 @@ newly created script is checked before it is ever staged. The only exclusion is 
 `.opencode/testing/unit/test_helper/`; `web3/` is included. Reuse results when code and
 configuration are unchanged.
 
-**Commit gate.** OpenCode does not run `guard.sh`, so the tripwire is not enforced automatically:
-run `bash .opencode/lint.sh` before committing. `guard.sh`, when run, denies a `git commit` while
-that gate fails and denies destructive Git and writes to protected gate files unless the command
+**Optional guard.** OpenCode does not run `.opencode/hooks/guard.sh`; the unit tests exercise
+it. When invoked, the guard denies a `git commit` while the gate fails and denies destructive
+Git and writes to protected gate files unless the command
 includes `ALLOW_DESTRUCTIVE_GIT=1` or `ALLOW_CONFIG_EDIT=1` after the user has explicitly
 authorized that action. Those prefixes are how an already-authorized command gets through the
 tripwire; they are not a substitute for asking. The check is a tripwire, not a shell parser, and
@@ -181,9 +179,8 @@ effects out of file scope — that includes trap registration (`configuring_serv
 The root holds what actually gets delivered (`server-scripts/`, `dev-tools/`, `web3/`), the docs,
 and the tool dotfiles that must sit there (`.shellcheckrc`, `.editorconfig`, `.gitattributes`,
 `opencode.jsonc`, and `.github/workflows/`, the only place GitHub reads workflows from).
-Shared gate and test tooling stays under `.opencode/`. OpenCode project config is `opencode.jsonc`;
-skills stay in `.opencode/skills/`. **Don't add `scripts/`, `test/`, or any other tooling directory to the
-root.**
+Shared gate and test tooling stays under `.opencode/`. **Don't add `scripts/`, `test/`, or any
+other tooling directory to the root.**
 
 ### All tests live under `.opencode/testing/` — never in a top-level `test/`
 
