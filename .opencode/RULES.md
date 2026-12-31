@@ -4,7 +4,7 @@ Target environment: Bash 5.x on Ubuntu (latest LTS). Executable scripts use
 `#!/usr/bin/env bash`. `#!/bin/sh` is only for genuinely POSIX code, verified with
 `checkbashisms`.
 
-Enforced by `.opencode/lint.sh`, which is the single source of truth for "does this pass".
+Run `.opencode/lint.sh` for the automated checks.
 
 ## Tooling (the only permitted set)
 
@@ -102,39 +102,17 @@ What is kept from the original structure rule:
   `main`, including trap registration. `configuring_server.sh` registers
   `trap rollback_on_failure EXIT` inside `main` for exactly this reason.
 
-### Repository root holds shipped scripts only
+### Shipped server and development scripts
 
-The root contains the scripts that are actually delivered to a target machine, plus
-documentation and the tool dotfiles that must live there (`.shellcheckrc`, `.editorconfig`,
-`.gitattributes`, `.github/workflows/`). Development and test tooling goes under `.opencode/` — the quality gate is
-`.opencode/lint.sh`, the tests are in `.opencode/testing/`. Do not add a `scripts/`, `test/`, or
-similar tooling directory to the root.
-
-### All tests live under `.opencode/testing/`
-
-There is no top-level `test/` directory and nothing test-related belongs in the repository
-root. Every test in this project goes under one root:
-
-```
-.opencode/testing/
-├── unit/               bats-core unit tests + vendored test_helper/
-├── pdf-prep/           pytest suite for cli/pdf-prep (Python, run by lint.sh's last stage)
-├── own-script/         Docker scenarios for configuring_server.sh
-├── devsetup/           Docker scenarios for install-dev-tools.sh
-├── svcctl/             Docker scenarios for service-manager.sh + install_svcctl.sh
-├── sysupdate/          Docker scenarios for update_system_all.sh + install_sysupdate.sh
-└── xrdp/               Docker scenarios for add_xfce_xrdp.sh / add_gnome_xrdp.sh
-```
-
-Scenario suites are named after the script under test; `unit/` is named after its scope
-because its tests span every script. When adding tests: pure logic goes in
-`.opencode/testing/unit/<script>.bats`, anything that mutates a system goes in the matching
-scenario suite — create `.opencode/testing/<script-name>/` if none exists yet, following an
-existing suite's `run.sh` / `lib.sh` / `scenarios.sh` / `images/` layout.
-
-`.opencode/testing/` is also the one place where sourcing siblings is fine — it is development
-tooling, runs only inside Docker, and is never piped from the web. Nothing here
-ships to a target machine, so the single-file constraint above does not apply.
+- Match the existing header (`# Usage:`, `# Requires:`) and per-file stderr logging helpers.
+  `err` exits 1; use `warn` for non-fatal issues. For scripts supporting root or sudo, set `SUDO`
+  based on `id -u` and use it only on privileged commands.
+- Before a disruptive or irreversible step, print this to stderr:
+  `⚠️ RISK: <what could break>. Rollback: <how to recover>.`
+- Keep input checks fail-closed: sanitize usernames to `[a-z0-9_-]` and reject reserved names
+  such as `root`; validate IPs; accept only ed25519/ecdsa SSH keys and verify them with
+  `ssh-keygen -l -f`. Prefer `--*-file PATH` when adding secret inputs; raw flags are visible
+  in the process command line.
 
 ## Testability
 
@@ -143,9 +121,8 @@ ships to a target machine, so the single-file constraint above does not apply.
 - External commands are injected as variables (`: "${CURL:=curl}"`, called as `"${CURL}"`)
   or shadowed by a function in the test.
 - Global state is limited to readonly configuration declared in one place.
-- Functions that mutate the system (apt, systemctl, ufw, userdel) are **not** unit-tested;
-  they are covered by the Docker scenario suites in `.opencode/testing/`. See
-  `.opencode/testing/unit/README.md` for the split.
+- Test pure Bash logic in `.opencode/testing/unit/`. Test real system mutations in the matching
+  Docker suite; see [the test guide](testing/unit/README.md).
 
 ## Errors
 
@@ -167,16 +144,6 @@ if ! unit_exists ssh.socket; then
 ShellCheck itself rejects a directive placed in front of an `elif`, a `case` branch, or a
 closing `}`/`done` (SC1123/SC1124). In those three positions the directive goes in front of
 the enclosing compound command instead — still scoped, never file-global.
-
-## Applicability boundary
-
-A script longer than ~100 lines, or one with non-trivial control flow, nested data
-structures, JSON parsing beyond a single `jq` query, parallelism with synchronisation, or
-floating-point arithmetic, should be rewritten in Python/Go, with Bash left as the glue
-layer.
-
-This repository knowingly violates that boundary: single-file delivery over wget is what keeps
-these scripts in Bash.
 
 ## Forbidden
 

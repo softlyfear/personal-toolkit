@@ -1,42 +1,17 @@
 # AGENTS.md — .opencode/testing/
 
-The repository-wide rules are in `../../AGENTS.md`.
-
-## Docker scenario suites
-
-Five suites, one per script, all on the same `run.sh`/`lib.sh`/`scenarios.sh`/`images/` shape:
-`own-script/` (`configuring_server.sh`), `devsetup/` (`install-dev-tools.sh`), `svcctl/`
-(`service-manager.sh` + `install_svcctl.sh`), `sysupdate/` (`update_system_all.sh` + `install_sysupdate.sh`)
-and `xrdp/` (`add_*_xrdp.sh`). Every one is launched through the `docker-suite` skill
-(`.opencode/skills/docker-suite/scripts/run-suite.sh <suite>`), which builds that suite's **own**
-`images/driver.Dockerfile` — all five differ. Sourcing sibling files is fine here: this is development
-tooling, never curl/wget-piped.
-
-- `run.sh` — entry point, must run inside the `images/driver.Dockerfile` container (docker-outside-of-docker,
-  needs `/var/run/docker.sock` mounted) so it can drive `expect` against the script's `/dev/tty` prompts.
-- `lib.sh` — shared helpers (image build/run, expect wrapper, assertions, cleanup registry).
-- `scenarios.sh` — the scenario matrix (`run_all_scenarios`); add new scenarios following the existing
-  `run_heavy_scenario` pattern.
-- `images/driver.Dockerfile` and `images/target.Dockerfile` are two distinct roles, not duplication: driver has
-  the docker CLI + `expect` and only ever calls `docker exec` on sibling containers, never running the script
-  itself; target has systemd as PID 1 (via `jrei/systemd-ubuntu:latest` — most of the script's steps are
-  `systemctl`/`ufw`/`fail2ban`, which don't work in a plain container) plus `iproute2`/`procps`, and has no
-  docker CLI or socket access at all. Ubuntu only by design.
-- Every scenario runs the full script to completion (or its natural error exit) inside a real target container —
-  including argument-parsing scenarios that fail before touching any service, kept on the same image for
-  consistency rather than a separate lightweight path.
-- Scenario logs are written to a per-run temporary directory **inside the driver container** and die with it. Nothing
-  is mounted writable from the host: the user does not read these logs and asked that they stop accumulating
-  in the repo. Don't reintroduce a `results/` mount or a host-side `results/` directory — the summary table
-  and, on failure, the tail of each failing scenario's log (`dump_failed_logs` in `run.sh`) go to stderr,
-  which is the only report there is. **Keep the `.opencode/testing/*/results/` line in `.gitignore`**: the
-  generic `*.log` rule does not cover `summary.md`, and dropping the explicit rule once already let 42 of
-  them into a commit.
-- Cleanup: each scenario's container and image are removed after that scenario. `own-script` only removes
-  run-owned containers, image tags, and the apt-cache volume. Shared base images and the daemon's build
-  cache remain available. The launcher removes the driver image. Scenario targets are Docker-only.
-- Host-OS-agnostic by construction: the user works on this repo from both Windows and native Ubuntu, so the
-  only thing that ever touches the host shell directly is the one `docker run` in `run-suite.sh` that
-  launches the driver container (plain POSIX, `MSYS_NO_PATHCONV=1` is a harmless no-op outside Git Bash) —
-  every actual test step (`lib.sh`, `scenarios.sh`, `run.sh`, `drive.exp`) runs inside Linux containers
-  regardless of host OS. Don't reintroduce host-OS-specific paths or tools into `lib.sh`/`scenarios.sh`/`run.sh`.
+- Build PDF fixtures in code; never commit the user's documents.
+- Launch Docker suites through the [docker-suite instructions](../skills/docker-suite/SKILL.md).
+  Each suite keeps its own `run.sh`, `lib.sh`, `scenarios.sh` and `images/`. Reuse `driver.sh`
+  and `docker.sh` for orchestration, results and cleanup, and follow `run_heavy_scenario` for
+  new cases. Sourcing sibling files is fine in test tooling.
+- Keep the two container roles separate. The launcher builds the suite's driver image with the
+  Docker CLI, `expect` and socket access. `run.sh` runs there and drives `/dev/tty` prompts via
+  `docker exec` in disposable Ubuntu targets with systemd as PID 1 and no Docker socket.
+  Run the script to completion or its natural error exit, including argument-parsing scenarios.
+- Keep the checkout mounted read-only and scenario logs inside the driver. `driver.sh` prints the
+  summary and failed log tails to stderr. Do not mount a host `results/` directory. Keep
+  `.opencode/testing/*/results/` in `.gitignore`: `*.log` does not cover `summary.md`.
+- Clean up only the current run's tags, containers and apt-cache volume. Keep the shared base
+  images and build cache. Preserve `MSYS_NO_PATHCONV` in the launcher for Git Bash and keep
+  scenario internals independent of host paths and tools.

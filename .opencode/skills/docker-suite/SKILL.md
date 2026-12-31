@@ -1,45 +1,42 @@
 ---
 name: docker-suite
-description: Run one of this repo's Docker scenario suites — own-script (configuring_server.sh, the default), devsetup (install-dev-tools.sh), svcctl (service-manager.sh + install_svcctl.sh), sysupdate (update_system_all.sh + install_sysupdate.sh) or xrdp (add_*_xrdp.sh) — in disposable systemd containers with expect driving the /dev/tty dialog, and clean every image and container up afterwards. Use it whenever a change to a script in server-scripts/ or dev-tools/ touches anything the bats unit tests cannot prove (apt, systemctl, ufw, fail2ban, sshd, users), before committing that change, or when the user asks to test, run scenarios, or check a script "for real".
+description: Run the repository's Docker scenarios for server-scripts or dev-tools when asked, or before committing changes to real system behavior such as apt, systemd, UFW, Fail2Ban, sshd or users. Covers own-script, devsetup, svcctl, sysupdate and xrdp.
 ---
 
 # Docker scenario suites
 
-Runs a suite under `.opencode/testing/<suite>/` against **real behaviour** (systemctl, ufw, fail2ban,
-sshd) in disposable containers on this machine. Never touches a real SSH host. Take arguments from the user's request: a suite (default `own-script`) and an optional scenario filter.
+Runs against disposable local containers, with no SSH host access.
 
 ## 1. Run
 
-Pick the suite from the script under change if no argument names one. Say once, before starting, that
-only disposable local containers are involved. A full matrix takes
-20–40+ minutes because every scenario runs a real `apt-get update/upgrade`. Launch the command below and let it run to completion. Do not poll. If the runner returns
-before the suite finishes, wait for its completion notification. Keep the user informed while
-it runs:
+Use the named suite, or pick it from the script under change:
+
+| Suite | Scripts |
+|---|---|
+| `own-script` (default when no script is specified) | `configuring_server.sh` |
+| `devsetup` | `install-dev-tools.sh` |
+| `svcctl` | `service-manager.sh`, `install_svcctl.sh` |
+| `sysupdate` | `update_system_all.sh`, `install_sysupdate.sh` |
+| `xrdp` | `add_*_xrdp.sh` |
+
+Pass the suite explicitly to the launcher. Expect a full matrix to take tens of minutes; wait for
+completion and use the runner's result.
 
 ```bash
 bash .opencode/skills/docker-suite/scripts/run-suite.sh <suite> [scenario-filter]
 ```
 
-The script checks the Docker daemon, builds `<suite>-test-driver` from that suite's own
-`images/driver.Dockerfile` (all five differ — never reuse one suite's driver for another), runs the
-suite's `run.sh` with the repo mounted read-only, and removes the driver image on any exit.
+Only `own-script` accepts a filter (e.g. `20_ROLLBACK`) for iteration. Run the full suite to verify a
+change.
 
-The filter (`20_ROLLBACK`, say) is honoured by `own-script` only, and only for iterating on one
-scenario: the run that answers "does this change pass" is unfiltered.
-
-⚠️ RISK: target containers run `--privileged` (systemd and ufw need it) and get broad host-kernel access. Rollback: each scenario's container and image are removed right after it (`cleanup_scenario`), the rest by `trap full_teardown EXIT` in `run.sh`, the driver image by the runner's own trap; resources are capped per target (`TARGET_MEMORY`/`TARGET_CPUS` in the suite's `lib.sh`).
+⚠️ RISK: targets run `--privileged` for systemd and UFW and get broad host-kernel access.
+Rollback: the scenario runner cleans up run-owned targets, tags and volumes, and the launcher
+removes the driver image. Shared base images and build cache are retained.
 
 ## 2. Report
 
-The harness prints the summary table and, for every failing scenario, the tail of its log to stderr.
-There is no log file to read on the host, by design — don't add a `results/` mount.
-
-Present `| Scenario | Result | Note |`, then a one-sentence verdict: all passed / which failed / the run
-did not finish and why (Docker down, base image tag gone, expect timeout).
-
-A failing scenario caused by the change under work is part of that task: fix it and re-run. A failure
-the change cannot explain (flaky network, an upstream package) is reported with the quoted log lines,
-not "fixed" by weakening the assertion.
+Report the scenario results from stderr, using the failed log tails for details. Fix and rerun
+failures caused by the change. The run has no host log directory.
 
 ## 3. Confirm the host is clean
 
@@ -49,8 +46,7 @@ docker ps -a --format '{{.Names}}'
 docker volume ls --format '{{.Name}}'
 ```
 
-Summarise in one line. Leftovers carrying the suite's prefix mean `full_teardown` never ran (an
-interrupted run): name them and ask before removing them by hand.
+Report any leftover resources belonging to this run and ask before removing them by hand.
 
 ## What no container proves
 
