@@ -349,5 +349,5 @@ host sysctl, reboot persistence, a working xrdp session — is listed in
 Before any change here is done:
 
 ```bash
-bash .opencode/lint.sh    # shfmt -d → shellcheck -x -S style → bats
+bash .opencode/lint.sh    # repository-wide Bash and Python checks
 ```

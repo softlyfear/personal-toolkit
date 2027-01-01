@@ -35,8 +35,8 @@ official docs for the relevant version. Use project evidence when it already ans
 Run `bash .opencode/lint.sh` on the final changes before committing or declaring the task done.
 [CI](.github/workflows/gate.yml) runs the same gate on pushes and pull requests with pinned tools
 and actions. The gate checks new shell files before staging, excludes the vendored Bats helpers,
-and runs the `pdf-prep` pytest suite with a separate CPU `.venv-test` to preserve the installed GPU
-environment. Run affected auto-ping Python tests separately as documented in [cli/README.md](cli/README.md).
+and runs each CLI's pytest suite in its own `.venv-test` to preserve installed environments,
+including the GPU build of `pdf-prep`.
 
 Keep development tooling and all tests under `.opencode/` and `.opencode/testing/` respectively.
 Bats covers pure logic; changes to real system behavior (`apt`, systemd, UFW, Fail2Ban, sshd, users)

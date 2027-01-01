@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pymupdf
-from pdfprep import pdfdoc
+from pdfprep import pdfdoc, sections
 
 from conftest import BODY, body_text
 
@@ -129,8 +129,8 @@ def test_numbered_headings_just_above_body_size_are_sections(make_pdf) -> None:
 def test_a_numbered_line_is_never_the_wrapped_tail_of_the_one_above() -> None:
     lines = [(16.0, "5 MAINTENANCE STEPS"), (16.0, "6 APPENDIX")]
 
-    assert pdfdoc._page_headings(lines, set(), 11.0) == ["5 MAINTENANCE STEPS", "6 APPENDIX"]
-    assert pdfdoc._page_headings([(16.0, "HIGH VOLTAGE"), (16.0, "GENERATOR")], set(), 11.0) == [
+    assert sections._page_headings(lines, set(), 11.0) == ["5 MAINTENANCE STEPS", "6 APPENDIX"]
+    assert sections._page_headings([(16.0, "HIGH VOLTAGE"), (16.0, "GENERATOR")], set(), 11.0) == [
         "HIGH VOLTAGE GENERATOR"
     ]
 
@@ -185,7 +185,7 @@ def test_letter_spaced_text_is_read_as_words(make_pdf) -> None:
 
     doc = pymupdf.open(make_pdf("spaced", 1, fill))
 
-    assert pdfdoc._page_lines(doc[0]) == [(18.0, "OPERATING MANUAL")]
+    assert sections._page_lines(doc[0]) == [(18.0, "OPERATING MANUAL")]
 
 
 WRAPPED = [

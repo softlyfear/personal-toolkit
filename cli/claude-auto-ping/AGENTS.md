@@ -5,10 +5,9 @@ The repository-wide rules are in `../../AGENTS.md`.
 `claude-auto-ping` is a user-level systemd unit, never root: `cron` is off the
 table because `configuring_server.sh` restricts it to root. It sleeps in short wall-clock steps
 (`sleep_until`) — a single long `time.sleep()` is monotonic and fires hours late after a suspend.
-`cli/claude-auto-ping/install.sh` is the exception to "cli/ runs from a clone": it is Bash, inside
-`.opencode/lint.sh`, and *is* wget-piped, so it must stay single-file. It fetches only `APP_FILES`
+`install.sh` is wget-piped, so it must stay single-file. It fetches only `APP_FILES`
 (`main.py`, `pyproject.toml`, `uv.lock`, the unit template) into `~/.local/share/claude-auto-ping` —
-**don't turn this back into a `git clone`**, the user removed the full-repo copy on purpose. It
+without cloning the repository. It
 installs nothing as root and asks nothing. The interactive `claude` login is the one step it can't do,
 so it runs in two passes of the same command: `verify_login()` sends one real message *before*
 anything is downloaded, and a logged-out CLI ends pass 1 with `return 0` and instructions — not an

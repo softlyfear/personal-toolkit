@@ -19,8 +19,9 @@ import pymupdf
 
 from pdfprep.config import Config
 from pdfprep.extract import Block, blocks_to_markdown, extract_blocks
+from pdfprep.files import slugify, staged_output
 from pdfprep.fonts import find_font
-from pdfprep.pdfdoc import DocInfo, open_doc, slugify, staged_output
+from pdfprep.pdfdoc import DocInfo, open_doc
 from pdfprep.providers import Provider
 from pdfprep.ui import PdfPrepError, info, warn
 

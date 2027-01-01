@@ -18,7 +18,7 @@ import pikepdf
 import pymupdf
 from PIL import Image
 
-from pdfprep.pdfdoc import staged_output
+from pdfprep.files import staged_output
 from pdfprep.ui import PdfPrepError, warn
 
 MB = 1_000_000

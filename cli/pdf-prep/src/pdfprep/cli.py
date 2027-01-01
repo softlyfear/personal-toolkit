@@ -16,7 +16,7 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
-from pdfprep import __version__, compress, ocr, pdfdoc, split, translate
+from pdfprep import __version__, compress, files, ocr, pdfdoc, split, translate
 from pdfprep.config import PROVIDERS, Config, load
 from pdfprep.fonts import find_font
 from pdfprep.pdfdoc import MB, DocInfo
@@ -26,7 +26,7 @@ from pdfprep.ui import PdfPrepError, error, info, ok, step, table, warn
 
 def _sources(cfg: Config, scope: list[str] | None) -> list[Path]:
     cfg.task_dir.mkdir(parents=True, exist_ok=True)
-    found = pdfdoc.discover(cfg.task_dir, scope)
+    found = files.discover(cfg.task_dir, scope)
     # Compressed files keep their source names and cannot be identified by a suffix.
     root = cfg.task_dir.resolve()
     for folder in (cfg.result_dir.resolve(), cfg.work_dir.resolve()):
@@ -46,7 +46,7 @@ def _inspect_all(
 ) -> tuple[dict[Path, DocInfo], list[str]]:
     infos: dict[Path, DocInfo] = {}
     skipped: list[str] = []
-    slugs = pdfdoc.unique_slugs(sources, cfg.task_dir, cfg.result_dir if claim else None)
+    slugs = files.unique_slugs(sources, cfg.task_dir, cfg.result_dir if claim else None)
     for source in sources:
         try:
             infos[source] = replace(pdfdoc.inspect(source), slug=slugs[source])
@@ -240,7 +240,7 @@ def cmd_compress(args, cfg: Config) -> int:
 def cmd_ocr(args, cfg: Config) -> int:
     sources = _sources(cfg, args.scope)
     failures = 0
-    slugs = pdfdoc.unique_slugs(sources, cfg.task_dir, cfg.result_dir)
+    slugs = files.unique_slugs(sources, cfg.task_dir, cfg.result_dir)
     for source in sources:
         slug = slugs[source]
         cfg.result_dir.mkdir(parents=True, exist_ok=True)

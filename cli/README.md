@@ -20,15 +20,15 @@ Each tool's own README has the full story — this file only covers what they sh
 - **No API key by default.** The ping tools drive their respective CLIs through subscription logins.
   `pdf-prep` uses Claude by default and can use
   API providers instead, and then reads the key from an environment variable only — never a flag or a file.
-- **Nothing private is committable.** `.venv`, `__pycache__`, `*.log` and rotated `*.log.[0-9]` are
-  gitignored. The rotated-log rule is separate on purpose: `*.log` does not match `ping.log.1`.
+- **Local state stays out of Git by default.** Ignore rules cover virtual environments,
+  Python caches, logs and their numbered backups.
 
 ## How they differ
 
 ### claude-auto-ping — non-packaged
 
-`package = false`, so `main.py` is run directly by the systemd unit. Its `install.sh` is the exception to
-"`cli/` runs from a clone": it is wget-piped, so it must stay single-file, and it fetches only the four
+`package = false`, so `main.py` is run directly by the systemd unit. Its wget-piped
+`install.sh` must stay single-file and fetches only the four
 files the tool needs (`main.py`, `pyproject.toml`, `uv.lock`, the unit template) into
 `~/.local/share/claude-auto-ping`. It never clones the repository.
 
@@ -55,14 +55,10 @@ its four application files; a wget-piped installer downloads them without clonin
 
 ## Checks
 
-`.opencode/lint.sh` checks every CLI's Python formatting and lint, the Bash installers, and the
-`pdf-prep` pytest suite. `.opencode/RULES.md` applies to the Bash files. Run the offline ping tests
-separately from the repository root.
+Run the shared gate from the repository root. It checks Bash installers, runs Ruff on the
+applications and their tests, and runs pytest for each locked project in its own `.venv-test`.
+The ping tests run offline. The PDF tests use CPU dependencies and leave the installed GPU build alone.
 
 ```bash
-uvx ruff format --check
-uvx ruff check
-bash .opencode/lint.sh      # covers cli/*/install.sh
-uv run --locked --project cli/claude-auto-ping --with pytest pytest -q .opencode/testing/claude-auto-ping
-uv run --locked --project cli/codex-auto-ping --with pytest pytest -q .opencode/testing/codex-auto-ping
+bash .opencode/lint.sh
 ```

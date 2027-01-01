@@ -9,7 +9,7 @@
 #   1. shfmt -d                  formatting differences
 #   2. shellcheck -x -S style    static analysis
 #   3. bats .opencode/testing/unit/   unit tests
-#   4. ruff format/check on cli/, pytest .opencode/testing/pdf-prep/
+#   4. Ruff and pytest for each CLI and its tests
 #
 # Any non-zero exit fails the build. Nothing here rewrites files — use
 # `shfmt -i 2 -ci -bn -sr -w` yourself to fix formatting.
@@ -25,9 +25,9 @@ readonly SHFMT_FLAGS=(-i 2 -ci -bn -sr)
 readonly SHELLCHECK_FLAGS=(-x -S style)
 # All tests live under .opencode/testing/ — unit tests here, Docker scenario suites alongside.
 readonly UNIT_TEST_DIR=".opencode/testing/unit"
-readonly PYTHON_DIR="cli"
-readonly PDFPREP_DIR="cli/pdf-prep"
-readonly PDFPREP_TEST_DIR=".opencode/testing/pdf-prep"
+readonly CLI_PROJECTS=(claude-auto-ping codex-auto-ping pdf-prep)
+readonly RUFF="ruff==0.17.8"
+readonly PYTEST="pytest==9.2.0"
 
 # =============================================================================
 # UI helpers
@@ -114,16 +114,23 @@ main() {
   bats "${UNIT_TEST_DIR}" || err "Unit tests failed"
   ok "unit tests passed"
 
-  info "4/4 ruff ${PYTHON_DIR}/, pytest ${PDFPREP_TEST_DIR}"
-  uvx ruff format --check --extend-exclude .work "${PYTHON_DIR}" "${PDFPREP_TEST_DIR}" \
-    || err "Python formatting differs. Fix with: uvx ruff format <files>"
-  uvx ruff check --extend-exclude .work "${PYTHON_DIR}" "${PDFPREP_TEST_DIR}" || err "Ruff reported findings"
-  # A venv of its own: the launcher keeps .venv on the GPU torch build, and a plain
-  # `uv run` would re-sync it to the CPU one. --locked fails on a stale uv.lock.
-  UV_PROJECT_ENVIRONMENT="${repo_root}/${PDFPREP_DIR}/.venv-test" \
-    uv run --quiet --locked --project "${PDFPREP_DIR}" --with pytest \
-    pytest -q -p no:cacheprovider "${PDFPREP_TEST_DIR}" \
-    || err "pdf-prep tests failed"
+  info "4/4 Ruff and pytest"
+  local project
+  local -a paths=(cli)
+  for project in "${CLI_PROJECTS[@]}"; do
+    paths+=(".opencode/testing/${project}")
+  done
+  uvx "${RUFF}" format --check --extend-exclude .work "${paths[@]}" \
+    || err "Python formatting differs. Fix with: uvx ${RUFF} format <files>"
+  uvx "${RUFF}" check --extend-exclude .work "${paths[@]}" || err "Ruff reported findings"
+  for project in "${CLI_PROJECTS[@]}"; do
+    info "pytest ${project}"
+    # Keep tests out of installed environments, especially pdf-prep's GPU build.
+    UV_PROJECT_ENVIRONMENT="${repo_root}/cli/${project}/.venv-test" \
+      uv run --quiet --locked --project "cli/${project}" --with "${PYTEST}" \
+      pytest -q -p no:cacheprovider ".opencode/testing/${project}" \
+      || err "${project} tests failed"
+  done
   ok "python checks passed"
 
   ok "All checks passed"

@@ -4,10 +4,8 @@ The repository-wide rules are in `../../AGENTS.md`.
 
 ## What is easy to break
 
-The second cli tool: compress / split-for-a-Claude-Project / translate, `task/` in, `result/` out —
-flat, no per-document subfolders; every output name carries the source slug. Unlike `claude-auto-ping` it is a *packaged* uv project (`package` defaults to true, hatchling,
-`src/pdfprep/`, `[project.scripts] pdf-prep`), because the launcher needs a console entry point.
-Points that are easy to break:
+Keep `result/` flat. Split and translation outputs use a source slug; compression keeps the
+original filename. Preserve the packaged `pdf-prep` entry point used by the launcher.
 
 - `install.sh` runs **from a copy on disk only** — it refuses a `wget`-piped invocation because it
   resolves the project directory from `BASH_SOURCE[0]`. It is Bash, so it is inside `.opencode/lint.sh`.
@@ -50,8 +48,8 @@ Points that are easy to break:
   fields and named destinations (pikepdf says so via `PageCopyWarning`). The matching outline slice
   is re-attached per part with `set_toc`, whose levels must be renormalised — a slice of a larger
   document routinely starts below level 1 or skips a level, and `set_toc` rejects both.
-- `--ocr always` is the default for `split` and `translate` (user's call, 2026-09-23: one run, no
-  flags). It OCRs only pages without a *readable* text layer — `pdfdoc.text_layer()` also counts a
+- `--ocr always` is the default for `split` and `translate`.
+  It OCRs only pages without a *readable* text layer — `pdfdoc.text_layer()` also counts a
   layer of undecoded glyph codes (fonts with no Unicode map, typical of schematics) as unreadable —
   so typeset pages cost nothing. `auto` still exists for a quick run: only a document with no text
   at all.
@@ -62,18 +60,16 @@ Points that are easy to break:
   `--setting-sources project` and a temp-dir cwd: a plain `claude -p` loads ~30k tokens of Claude
   Code context per chunk against the subscription limit, and the user's `language` setting
   competes with the target language. `claude-auto-ping` pings the same way.
-- `split` deletes its **own** previous output for that source before writing
-  (`_clear_previous_run`), because a re-run with other limits produces other file names and the
-  stale parts would be validated as if they belonged to the new set. The pattern list is deliberately
-  narrow and slug-scoped: `result/` is shared, so another document's parts, a translation or a
-  compressed copy are not ours to delete.
+- `split._held_previous_run` moves the previous set aside on the same filesystem and restores
+  it on failure. Keep manifest generation and validation inside that transaction. Only move
+  the source's own split outputs: `result/` also holds translations and compressed copies.
 - The split index is written for Claude *inside* a claude.ai Project, not for the local disk:
   `<slug>--manifest.{json,md,txt}` are three renderings of one index for different readers, not
   copies of each other. No paths, no sizes — a Project has no folders, and sizes only matter before
   upload. `chapters` are `{title, page}` objects with the *original* page; `continues_in` /
   `continues_from` link parts whose boundary cuts a section or a table.
   `claude-project-instructions.md` is the matching Project prompt; change both together.
-- Section titles (`pdfdoc._page_headings`) err towards returning nothing — a wrong title in the
+- Section titles (`sections._page_headings`) err towards returning nothing — a wrong title in the
   index misleads more than a missing one. The body size is the median **weighted by characters**:
   counted per line, footers and drawing labels dominate and every label looks like a heading. Lines
   with fewer than 3 letters are dropped **before** grouping by size, or a bullet glyph set at the

@@ -1,6 +1,6 @@
 # personal-toolkit
 
-> Bash utilities for **Ubuntu (latest LTS)** — fetched and run straight from GitHub, no clone required.
+> Standalone Bash utilities for **Ubuntu (latest LTS)** and independent Python CLI tools managed by `uv`.
 
 **Author:** [softlyfear](https://github.com/softlyfear)
 
@@ -36,10 +36,10 @@ Bash standards for this repository are fixed in [`.opencode/RULES.md`](.opencode
 considered done:
 
 ```bash
-bash .opencode/lint.sh    # shfmt -d, then shellcheck -x -S style, then bats .opencode/testing/unit/
+bash .opencode/lint.sh    # shfmt, ShellCheck, Bats, Ruff and pytest for all CLIs
 ```
 
-Requires `shfmt`, `shellcheck`, `bats` and `git`. Test layers and the list of things only a real VPS can
+Requires `shfmt`, `shellcheck`, `bats`, `git`, `uv` and `uvx`. Test layers and the list of things only a real VPS can
 verify are described in [`.opencode/testing/unit/README.md`](.opencode/testing/unit/README.md).
 
 ---

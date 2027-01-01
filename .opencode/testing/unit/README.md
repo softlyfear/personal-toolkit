@@ -8,7 +8,7 @@
 | Scenario | `.opencode/testing/<suite>/`    | Docker, `run.sh` per suite (minutes to hours) | Real behaviour of systemctl / ufw / fail2ban / sshd / apt   |
 
 `.opencode/lint.sh` runs `shfmt -d`, `shellcheck -x -S style`, `bats .opencode/testing/unit/`,
-Ruff and the pdf-prep pytest suite. Docker scenarios run separately.
+Ruff and all three CLI pytest suites. Docker scenarios run separately.
 
 ---
 

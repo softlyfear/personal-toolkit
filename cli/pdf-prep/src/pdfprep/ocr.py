@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pymupdf
 
+from pdfprep.files import staged_output
 from pdfprep.fonts import find_font
-from pdfprep.pdfdoc import open_doc, staged_output, text_layer
+from pdfprep.pdfdoc import open_doc, text_layer
 from pdfprep.ui import PdfPrepError, info, warn
 
 RENDER_DPI = 200
